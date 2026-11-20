@@ -96,10 +96,13 @@ def test_task_0_supplied_capstone_composes_the_completed_active_package(tmp_path
     )
     completed_package = tmp_path / "completed-source" / "tiny_llm"
     completed_package.mkdir(parents=True)
-    shutil.copytree(
-        repository_root / "src" / "tiny_llm" / "agent",
-        completed_package / "agent",
-    )
+    # The agent API is a compatibility layer over tiny_llm.harness; both must
+    # run standalone with only the KV-cache stub below (no models or kernels).
+    for subpackage in ("agent", "harness"):
+        shutil.copytree(
+            repository_root / "src" / "tiny_llm" / subpackage,
+            completed_package / subpackage,
+        )
     (completed_package / "__init__.py").write_text("", encoding="utf-8")
     (completed_package / "kv_cache.py").write_text(
         "class TinyKvFullCache:\n    pass\n", encoding="utf-8"
