@@ -1,4 +1,4 @@
-"""Harness core message types and initial conversation construction."""
+"""Harness protocol message types and initial conversation construction."""
 
 from collections.abc import Callable
 

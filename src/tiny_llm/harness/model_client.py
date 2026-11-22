@@ -3,7 +3,7 @@
 from collections.abc import Callable, Sequence
 from typing import Any
 
-from .core.types import Message
+from .protocol.messages import Message
 
 
 def generate_response(

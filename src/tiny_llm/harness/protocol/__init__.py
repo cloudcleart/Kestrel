@@ -1,6 +1,6 @@
-"""Harness core: action protocol and shared message types."""
+"""Harness protocol: the action and message contract between harness and model."""
 
-from .protocol import (
+from .actions import (
     TOOL_FIELDS,
     AgentAction,
     AgentError,
@@ -9,7 +9,7 @@ from .protocol import (
     build_system_prompt,
     parse_action,
 )
-from .types import (
+from .messages import (
     Generate,
     Message,
     initial_messages,

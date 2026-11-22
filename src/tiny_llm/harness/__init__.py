@@ -5,6 +5,6 @@ Layering inside the harness (imports only point downward):
     branching / model_client
     eval            -> session, tools
     context         -> tools
-    session, tools  -> core
-    core
+    session, tools  -> protocol
+    protocol
 """

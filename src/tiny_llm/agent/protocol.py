@@ -1,7 +1,7 @@
-# Compatibility shim: moved to tiny_llm.harness.core.protocol.
+# Compatibility shim: moved to tiny_llm.harness.protocol.actions.
 # Removed once every agent/ module has been migrated into harness/.
 
-from ..harness.core.protocol import (  # noqa: F401
+from ..harness.protocol.actions import (  # noqa: F401
     TOOL_FIELDS,
     AgentAction,
     AgentError,
