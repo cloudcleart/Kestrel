@@ -49,7 +49,8 @@ def test_task_0_supplied_capstone_composes_the_completed_active_package(tmp_path
     assert spec is not None and spec.loader is not None
     capstone = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(capstone)
-    package_name = run_agent.__module__.rsplit(".", 1)[0]
+    # Resolve the top-level agent compatibility surface regardless of subpackage depth.
+    package_name = f"{run_agent.__module__.split('.')[0]}.agent"
     agent_api = importlib.import_module(package_name)
 
     first = capstone.run_capstone(agent_api)
