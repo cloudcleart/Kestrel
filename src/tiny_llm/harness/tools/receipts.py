@@ -1,4 +1,4 @@
-"""Week 4, Day 3 learner surface for effect receipts."""
+"""Content-addressed effect receipts and append-only JSONL persistence."""
 
 from __future__ import annotations
 
@@ -13,6 +13,8 @@ from ..protocol.actions import AgentError
 
 
 def _canonical(payload: dict[str, Any]) -> str:
+    """Serialize a dict deterministically for hashing and JSONL persistence."""
+
     return json.dumps(
         payload,
         sort_keys=True,
@@ -44,12 +46,15 @@ class EffectReceipt:
         if not isinstance(self.arguments, dict):
             raise AgentError("receipt arguments must be an object")
         try:
+            # Round-trip through canonical JSON to validate serializability
+            # and detach from any mutable caller-owned containers.
             arguments = json.loads(_canonical(self.arguments))
         except (TypeError, ValueError) as error:
             raise AgentError("receipt arguments must be JSON-compatible") from error
         if not isinstance(self.changed_artifacts, tuple):
             raise AgentError("receipt artifacts must be a tuple")
         for artifact in self.changed_artifacts:
+            # Require normalized POSIX relative paths so digests are platform-independent.
             if (
                 not isinstance(artifact, str)
                 or not artifact
@@ -68,6 +73,8 @@ class EffectReceipt:
         return copy.deepcopy(value) if name == "arguments" else value
 
     def _payload(self) -> dict[str, Any]:
+        """Build the unsigned payload covered by ``receipt_id``."""
+
         return {
             "tool_call_id": self.tool_call_id,
             "tool": self.tool,
@@ -79,13 +86,19 @@ class EffectReceipt:
 
     @property
     def receipt_id(self) -> str:
+        """Content-addressed SHA-256 digest of the canonical receipt payload."""
+
         return hashlib.sha256(_canonical(self._payload()).encode("utf-8")).hexdigest()
 
     def to_dict(self) -> dict[str, Any]:
+        """Serialize the receipt together with its computed ``receipt_id``."""
+
         return {**self._payload(), "receipt_id": self.receipt_id}
 
     @classmethod
     def from_dict(cls, payload: dict[str, Any]) -> EffectReceipt:
+        """Deserialize a receipt and reject missing fields or digest tampering."""
+
         fields = {
             "tool_call_id",
             "tool",
@@ -126,6 +139,7 @@ class ReceiptStore:
         try:
             if not self.path.exists():
                 return
+            # Replay the on-disk log and verify integrity and call-ID uniqueness.
             with self.path.open(encoding="utf-8") as stream:
                 for line in stream:
                     receipt = EffectReceipt.from_dict(json.loads(line))
@@ -137,6 +151,8 @@ class ReceiptStore:
             raise AgentError(f"cannot load receipt log: {error}") from error
 
     def put(self, receipt: EffectReceipt) -> EffectReceipt:
+        """Store a receipt idempotently, rejecting conflicting reuse of a call ID."""
+
         if not isinstance(receipt, EffectReceipt):
             raise AgentError("expected an effect receipt")
         previous = self.get(receipt.tool_call_id)
@@ -144,6 +160,7 @@ class ReceiptStore:
             if previous != receipt:
                 raise AgentError("tool call id already used")
             return previous
+        # Persist to disk before updating memory so failed writes leave state consistent.
         if self.path is not None:
             try:
                 with self.path.open("a", encoding="utf-8") as stream:
@@ -154,4 +171,6 @@ class ReceiptStore:
         return receipt
 
     def get(self, tool_call_id: str) -> EffectReceipt | None:
+        """Look up a previously recorded receipt by ``tool_call_id``."""
+
         return self._by_call.get(tool_call_id)
