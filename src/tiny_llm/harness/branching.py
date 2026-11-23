@@ -9,14 +9,14 @@ from dataclasses import dataclass
 from typing import Any
 
 from ..kv_cache import TinyKvFullCache
-from .checkpoint import AgentCheckpoint, ModelCheckpoint
-from .evaluation import EvaluationCase, EvaluationReport, evaluate_run
-from .generation import Generate, Message
-from .loop import AgentLimits, AgentRun
-from .protocol import AgentError
-from .receipts import ReceiptStore
-from .steering import resume_with_steering
-from .workspace import Workspace
+from .eval.evaluation import EvaluationCase, EvaluationReport, evaluate_run
+from .protocol.actions import AgentError
+from .protocol.messages import Generate, Message
+from .session.checkpoint import AgentCheckpoint, ModelCheckpoint
+from .session.loop import AgentLimits, AgentRun
+from .session.steering import resume_with_steering
+from .tools.receipts import ReceiptStore
+from .tools.workspace import Workspace
 
 
 @dataclass(frozen=True)
