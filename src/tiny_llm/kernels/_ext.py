@@ -6,6 +6,7 @@ validated Python kernel wrappers in ``tiny_llm.kernels`` rather than importing
 ``tiny_llm_ext`` directly.
 """
 
+import importlib
 from typing import Any
 
 tiny_llm_ext: Any | None
@@ -14,7 +15,7 @@ try:
     from extensions import tiny_llm_ext as _tiny_llm_ext
 except ImportError:
     try:
-        import tiny_llm_ext as _tiny_llm_ext
+        _tiny_llm_ext = importlib.import_module("tiny_llm_ext")
     except ImportError:
         # Allow pure-MLX wrappers to be imported before running `pdm run build-ext`.
         _tiny_llm_ext = None
