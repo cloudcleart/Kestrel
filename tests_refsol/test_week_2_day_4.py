@@ -6,18 +6,22 @@ import importlib
 import mlx.core as mx
 import pytest
 
-from tiny_llm.basics import silu
-from tiny_llm.layer_norm import RMSNorm
-from tiny_llm.positional_encoding import RoPE
+from tiny_llm.kernels.basics import silu
+from tiny_llm.models.layers.layer_norm import RMSNorm
+from tiny_llm.models.layers.rope import RoPE
 from .tiny_llm_base import FastRMSNorm, FastRoPE, Qwen3ModelWeek2, swiglu
 from .utils import assert_allclose, tiny_qwen3_mlx_model
 
 implementation_package = FastRMSNorm.__module__.split(".")[0]
 week2_kernels = importlib.import_module(FastRMSNorm.__module__)
-week1_model = importlib.import_module(f"{implementation_package}.qwen3_week1")
-implementation_norm = importlib.import_module(f"{implementation_package}.layer_norm")
+week1_model = importlib.import_module(
+    f"{implementation_package}.models.qwen3.reference_model"
+)
+implementation_norm = importlib.import_module(
+    f"{implementation_package}.models.layers.layer_norm"
+)
 implementation_rope = importlib.import_module(
-    f"{implementation_package}.positional_encoding"
+    f"{implementation_package}.models.layers.rope"
 )
 
 

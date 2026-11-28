@@ -3,7 +3,7 @@
 import mlx.core as mx
 import pytest
 
-from tiny_llm.generate import _verify_draft, speculative_generate
+from tiny_llm.runtime.generate import _verify_draft, speculative_generate
 from tests_refsol.test_week_3_day_7 import (
     EOS,
     PROMPT,

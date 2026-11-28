@@ -13,7 +13,7 @@ from tempfile import TemporaryDirectory
 from typing import Any
 
 with redirect_stdout(io.StringIO()):
-    import tiny_llm.agent as learner_agent
+    import tiny_llm.harness as learner_agent
 
 
 _TASK = "Set app.py to answer = 2, validate it, and inspect the build evidence."

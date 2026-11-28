@@ -535,7 +535,7 @@ def test_task2_invalid_budget(budget):
     ],
 )
 def test_task2_bounded_proposal(predictions, limit, expected):
-    from tiny_llm.generate import _bounded_draft
+    from tiny_llm.runtime.generate import _bounded_draft
 
     draft = ScriptedModel([[token] for token in predictions], "draft")
     cache = draft.create_kv_cache()

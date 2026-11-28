@@ -71,12 +71,12 @@ class BenchmarkComparison:
 
 
 def load_implementation(name: str) -> OperatorImplementation:
-    basics = importlib.import_module(f"{name}.basics")
-    embedding = importlib.import_module(f"{name}.embedding")
-    layer_norm = importlib.import_module(f"{name}.layer_norm")
-    positional_encoding = importlib.import_module(f"{name}.positional_encoding")
-    quantize = importlib.import_module(f"{name}.quantize")
-    kernels = importlib.import_module(f"{name}.week2_kernels")
+    basics = importlib.import_module(f"{name}.kernels.basics")
+    embedding = importlib.import_module(f"{name}.models.layers.embedding")
+    layer_norm = importlib.import_module(f"{name}.models.layers.layer_norm")
+    positional_encoding = importlib.import_module(f"{name}.models.layers.rope")
+    quantize = importlib.import_module(f"{name}.kernels.quantize")
+    kernels = importlib.import_module(f"{name}.kernels")
     return OperatorImplementation(
         name=name,
         silu=basics.silu,

@@ -1,6 +1,7 @@
 import pytest
 import mlx.core as mx
 import mlx.nn as nn
+from tiny_llm.models.qwen3 import reference_model as qwen3_week1
 from .tiny_llm_base import *
 from .utils import *
 from mlx_lm.models import qwen3

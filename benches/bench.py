@@ -188,7 +188,8 @@ def load_solution_modules(solution: str):
         return "mlx", None, None, None
     if solution == "tiny_llm":
         from tiny_llm import models
-        from tiny_llm.kv_cache import BatchingKvCache, TinyKvFullCache
+        from tiny_llm.runtime.kv_cache import TinyKvFullCache
+        from tiny_llm.serving.batch_kv_cache import BatchingKvCache
 
         return "tiny_llm", models, TinyKvFullCache, BatchingKvCache
     raise ValueError(f"Solution {solution} not supported for bench")

@@ -9,7 +9,7 @@ import sys
 from pathlib import Path
 
 from model_names import shortcut_name_to_full_name
-from tiny_llm import agent
+from tiny_llm import harness as agent
 
 
 def build_parser() -> argparse.ArgumentParser:

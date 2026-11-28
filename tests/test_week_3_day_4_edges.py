@@ -4,10 +4,10 @@ import mlx.core as mx
 import numpy as np
 import pytest
 
-from tiny_llm.attention import paged_attention
-from tiny_llm.embedding import QuantizedEmbedding
-from tiny_llm.kv_cache import TinyKvFullCache
-from tiny_llm.quantize import QuantizedWeights
+from tiny_llm.kernels.attention import paged_attention
+from tiny_llm.models.layers.embedding import QuantizedEmbedding
+from tiny_llm.runtime.kv_cache import TinyKvFullCache
+from tiny_llm.kernels.quantize import QuantizedWeights
 
 
 def _assert_paged_attention_matches_numpy(
@@ -161,9 +161,9 @@ def test_custom_embedding_token_shapes(shape, has_bias):
 
 
 def test_continuous_batch_uses_pages_and_releases_every_layer(monkeypatch):
-    from tiny_llm.batch import batch_generate
-    from tiny_llm.paged_kv_cache import TinyKvPagedCache
-    from tiny_llm.qwen3_week3 import Qwen3ModelWeek3
+    from tiny_llm.serving.batch import batch_generate
+    from tiny_llm.runtime.paged_kv_cache import TinyKvPagedCache
+    from tiny_llm.models.qwen3.paged_model import Qwen3ModelWeek3
     from .test_week_3_day_2_task_3 import Tokenizer
     from .utils import tiny_qwen3_mlx_model
 

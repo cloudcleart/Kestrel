@@ -4,8 +4,8 @@ import mlx.core as mx
 import numpy as np
 import pytest
 
-from tiny_llm.attention import paged_attention
-from tiny_llm.paged_kv_cache import TinyKvPagedCache, TinyKvPagedPool
+from tiny_llm.kernels.attention import paged_attention
+from tiny_llm.runtime.paged_kv_cache import TinyKvPagedCache, TinyKvPagedPool
 
 
 def _as_numpy(array):

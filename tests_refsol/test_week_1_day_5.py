@@ -1,6 +1,7 @@
 import pytest
+from tiny_llm.models.qwen3 import reference_model as qwen3_week1
 from .utils import *
-from .tiny_llm_base import Qwen3ModelWeek1, Embedding, dequantize_linear, qwen3_week1
+from .tiny_llm_base import Qwen3ModelWeek1, Embedding, dequantize_linear
 from mlx_lm import load
 
 

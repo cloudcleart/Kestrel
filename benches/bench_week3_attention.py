@@ -65,11 +65,11 @@ def parse_args() -> argparse.Namespace:
 
 
 def build_case(context: int, page_size: int, seed: int) -> dict:
-    from tiny_llm.attention import (
+    from tiny_llm.kernels.attention import (
         paged_attention,
         scaled_dot_product_attention_grouped,
     )
-    from tiny_llm.paged_kv_cache import TinyKvPagedCache, TinyKvPagedPool
+    from tiny_llm.runtime.paged_kv_cache import TinyKvPagedCache, TinyKvPagedPool
 
     mx.random.seed(seed + context)
     query = mx.random.normal((1, QUERY_HEADS, 1, HEAD_DIM)).astype(mx.bfloat16)

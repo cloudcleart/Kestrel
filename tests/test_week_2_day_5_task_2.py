@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 
 from extensions import tiny_llm_ext
-from tiny_llm.week2_kernels import decode_attention_custom, scaled_dot_product_attention
+from tiny_llm.kernels.attention import decode_attention_custom, scaled_dot_product_attention
 
 
 @pytest.mark.parametrize("dtype", [mx.float32, mx.float16, mx.bfloat16])

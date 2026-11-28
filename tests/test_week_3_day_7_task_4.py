@@ -3,9 +3,9 @@
 import mlx.core as mx
 import pytest
 
-from tiny_llm.generate import speculative_generate
-from tiny_llm.kv_cache import TinyKvFullCache
-from tiny_llm.paged_kv_cache import TinyKvPagedCache, TinyKvPagedPool
+from tiny_llm.runtime.generate import speculative_generate
+from tiny_llm.runtime.kv_cache import TinyKvFullCache
+from tiny_llm.runtime.paged_kv_cache import TinyKvPagedCache, TinyKvPagedPool
 from tests_refsol.test_week_3_day_7 import _tokenizers
 
 

@@ -4,7 +4,7 @@ import mlx.core as mx
 import numpy as np
 import pytest
 
-from tiny_llm.week2_kernels import scaled_dot_product_attention
+from tiny_llm.kernels.attention import scaled_dot_product_attention
 
 
 @pytest.mark.parametrize("dtype", [mx.float32, mx.bfloat16])

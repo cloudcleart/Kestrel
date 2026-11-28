@@ -64,11 +64,11 @@ class KernelImplementation:
 
 
 def load_implementation(name: str) -> KernelImplementation:
-    attention = importlib.import_module(f"{name}.attention")
-    basics = importlib.import_module(f"{name}.basics")
-    model = importlib.import_module(f"{name}.qwen3_week2")
-    quantize = importlib.import_module(f"{name}.quantize")
-    kernels = importlib.import_module(f"{name}.week2_kernels")
+    attention = importlib.import_module(f"{name}.kernels.attention")
+    basics = importlib.import_module(f"{name}.kernels.basics")
+    model = importlib.import_module(f"{name}.models.qwen3.fused_model")
+    quantize = importlib.import_module(f"{name}.kernels.quantize")
+    kernels = importlib.import_module(f"{name}.kernels")
     return KernelImplementation(
         name=name,
         model_type=model.Qwen3ModelWeek2,

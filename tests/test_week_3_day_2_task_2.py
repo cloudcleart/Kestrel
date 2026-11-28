@@ -4,9 +4,9 @@ import mlx.core as mx
 import numpy as np
 import pytest
 
-from tiny_llm.attention import causal_mask, scaled_dot_product_attention_grouped
-from tiny_llm.qwen3_week2 import Qwen3ModelWeek2
-from tiny_llm.positional_encoding import RoPE
+from tiny_llm.kernels.attention import causal_mask, scaled_dot_product_attention_grouped
+from tiny_llm.models.qwen3.fused_model import Qwen3ModelWeek2
+from tiny_llm.models.layers.rope import RoPE
 from .utils import tiny_qwen3_mlx_model
 
 

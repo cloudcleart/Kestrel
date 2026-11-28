@@ -1,4 +1,5 @@
-from . import qwen3_week1, qwen3_week2, qwen3_week3
+"""Top-level public exports across tiny_llm's five architecture layers."""
+
 from .kernels import *
 from .models import *
 from .runtime import *
