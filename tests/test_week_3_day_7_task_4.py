@@ -6,7 +6,7 @@ import pytest
 from tiny_llm.runtime.generate import speculative_generate
 from tiny_llm.runtime.kv_cache import TinyKvFullCache
 from tiny_llm.runtime.paged_kv_cache import TinyKvPagedCache, TinyKvPagedPool
-from tests_refsol.test_week_3_day_7 import _tokenizers
+from tests.test_week_3_day_7 import _tokenizers
 
 
 class PrefixModel:

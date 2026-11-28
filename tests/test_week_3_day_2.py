@@ -75,6 +75,28 @@ def test_chunked_prefill_bounds_work_and_advances_cache():
         request.try_prefill()
 
 
+@pytest.mark.parametrize("prompt_length", [2, 3, 4])
+def test_task_1_chunk_boundaries_emit_only_after_full_prompt(prompt_length):
+    model = FakeModel()
+    request = Request(model, FakeTokenizer(), "x" * prompt_length, prefill_max_step=3)
+    request.try_prefill()
+    if prompt_length > 3:
+        assert not request.is_prefill_done
+        assert request.next_token is None
+        assert request.text() == ""
+        request.try_prefill()
+    assert request.is_prefill_done
+    assert request.offset == request.kv_cache[0].offset == prompt_length
+    assert request.text() == "1"
+    assert model.calls == ([(0, prompt_length)] if prompt_length <= 3 else [(0, 3), (3, 1)])
+
+
+@pytest.mark.parametrize("budget", [0, -1])
+def test_task_1_rejects_nonpositive_budget(budget):
+    with pytest.raises(ValueError, match="prefill_max_step must be positive"):
+        Request(FakeModel(), FakeTokenizer(), "123", prefill_max_step=budget)
+
+
 class FailingMaterializePagedCache(TinyKvPagedCache):
     def materialize(self):
         super().materialize()

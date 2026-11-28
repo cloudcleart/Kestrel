@@ -55,8 +55,7 @@ pdm run test --week 2 --day 3 -- -k task_3
 pdm run test --week 2 --day 3 -- -k gpu
 ```
 
-Reference implementations and their commands have been removed.
-`tests_refsol/` contains course test templates targeting `tiny_llm` only.
+Reference implementations and `tests_refsol/` have been removed; all unit tests live directly in `tests/` targeting `tiny_llm`.
 
 ## Extension Rebuild Rule
 
@@ -73,7 +72,6 @@ pdm run build-ext
 ## Guardrails
 
 - Use `--` before pytest args (`-k`, `-q`, `--collect-only`, etc.).
-- `pdm run test --week X --day Y` auto-copies `tests_refsol/test_week_X_day_Y.py` into `tests/`.
 - Model-dependent tests (0.5B/1.5B/7B) skip when models are not downloaded locally.
 ## Python Code Style
 

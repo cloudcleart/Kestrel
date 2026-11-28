@@ -7,12 +7,8 @@ import numpy as np
 import pytest
 from mlx_lm import load
 
-if Path(__file__).parent.name == "tests_refsol":
-    import tiny_llm.serving.batch as batch_runtime
-    import tiny_llm.models as model_dispatch
-else:
-    import tiny_llm.serving.batch as batch_runtime
-    import tiny_llm.models as model_dispatch
+import tiny_llm.serving.batch as batch_runtime
+import tiny_llm.models as model_dispatch
 
 from .tiny_llm_base import *
 from .utils import *

@@ -108,13 +108,8 @@ def test_task_2_course_owned_tiles_cover_matrix_boundaries_gpu(
 
 def test_task_2_course_owned_loader_zero_fills_partial_rows_gpu():
     """A full-width tile with partial rows must still use the safe path."""
-    extension = (
-        "extensions"
-        if Path(__file__).parent.name == "tests_refsol"
-        else "extensions"
-    )
     header = (
-        Path(__file__).parents[1] / f"src/{extension}/src/cooperative_matrix.h"
+        Path(__file__).parents[1] / "src/extensions/src/cooperative_matrix.h"
     ).read_text()
     source = """
         threadgroup T tile[32];
@@ -330,13 +325,8 @@ def test_day6_slice_precedes_vocabulary_projection(monkeypatch, tied, keep):
 )
 @pytest.mark.parametrize("valid_rows,valid_columns", [(4, 8), (2, 8), (4, 5), (2, 5)])
 def test_day6_loader_full_and_edge_paths(transpose, vector, valid_rows, valid_columns):
-    extension = (
-        "extensions"
-        if Path(__file__).parent.name == "tests_refsol"
-        else "extensions"
-    )
     header = (
-        Path(__file__).parents[1] / f"src/{extension}/src/cooperative_matrix.h"
+        Path(__file__).parents[1] / "src/extensions/src/cooperative_matrix.h"
     ).read_text()
     height, width = (8, 4) if transpose else (4, 8)
     stride = width + 8
