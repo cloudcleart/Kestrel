@@ -1,6 +1,6 @@
 import pytest
 
-from model_names import shortcut_name_to_full_name
+from tiny_llm.models.registry import shortcut_name_to_full_name
 
 
 @pytest.mark.parametrize(

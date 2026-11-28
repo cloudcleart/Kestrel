@@ -22,6 +22,11 @@ dependencies = [
     "pytest-benchmark>=5.1.0",
 ]
 
+[project.scripts]
+tiny-llm = "tiny_llm.cli.generate:main"
+tiny-llm-batch = "tiny_llm.cli.batch:main"
+tiny-llm-agent = "tiny_llm.cli.agent:main"
+
 [tool.pdm.scripts]
 pre_run = { shell = "pdm sync --no-self > /dev/null" }
 build-ext.cmd = "python build.py"
@@ -30,10 +35,10 @@ build-ext-test.cmd = "python test.py"
 build-ext-test.working_dir = "src/extensions"
 clean-ext.cmd = "rm -rf build"
 clean-ext.working_dir = "src/extensions"
-main.cmd = "python main.py"
-main-week1.cmd = "python main.py --loader week1"
-main-week2.cmd = "python main.py --loader week2"
-main-week3.cmd = "python main.py --loader week3"
+main = { cmd = "python -m tiny_llm.cli.generate", env = { PYTHONPATH = "src" } }
+main-week1 = { cmd = "python -m tiny_llm.cli.generate --loader week1", env = { PYTHONPATH = "src" } }
+main-week2 = { cmd = "python -m tiny_llm.cli.generate --loader week2", env = { PYTHONPATH = "src" } }
+main-week3 = { cmd = "python -m tiny_llm.cli.generate --loader week3", env = { PYTHONPATH = "src" } }
 bench.cmd = "python -m benches.bench"
 bench-week2-operators.cmd = "python -m benches.bench_week2_operators"
 profile-week2-kernels.cmd = "python -m benches.profile_week2_kernels"
@@ -43,8 +48,8 @@ bench-serving-progression.cmd = "python -m benches.bench_serving_progression"
 bench-chunked-prefill.cmd = "python -m benches.bench_chunked_prefill"
 bench-week3-attention.cmd = "python -m benches.bench_week3_attention"
 bench-long-context-attention.cmd = "python -m benches.bench_long_context_attention"
-batch-main.cmd = "python batch-main.py"
-agent = { cmd = "python agent.py", env = { PYTHONPATH = "src" } }
+batch-main = { cmd = "python -m tiny_llm.cli.batch", env = { PYTHONPATH = "src" } }
+agent = { cmd = "python -m tiny_llm.cli.agent", env = { PYTHONPATH = "src" } }
 week4-capstone = { cmd = "python week4-capstone.py", env = { PYTHONPATH = "src" } }
 test.cmd = "python scripts/dev-tools.py test"
 check-installation.cmd = "python scripts/check-installation.py"

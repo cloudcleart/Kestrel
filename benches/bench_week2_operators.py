@@ -16,7 +16,7 @@ from typing import Any, Callable
 import mlx.core as mx
 from mlx_lm import load
 
-from model_names import shortcut_name_to_full_name
+from tiny_llm.models.registry import shortcut_name_to_full_name
 
 
 SRC_ROOT = Path(__file__).resolve().parents[1] / "src"

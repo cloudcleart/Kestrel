@@ -1,4 +1,4 @@
-"""Run the Week 4 agent loop with a real local MLX model."""
+"""CLI entrypoint for running the local coding-agent harness."""
 
 from __future__ import annotations
 
@@ -6,15 +6,22 @@ import argparse
 import json
 import shlex
 import sys
+from collections.abc import Sequence
 from pathlib import Path
 
-from model_names import shortcut_name_to_full_name
-from tiny_llm import harness as agent
+from tiny_llm import harness
+from tiny_llm.models.registry import shortcut_name_to_full_name
 
 
 def build_parser() -> argparse.ArgumentParser:
+    """
+    Constructs the argument parser for the local coding-agent CLI.
+
+    Returns:
+        Configured ArgumentParser instance.
+    """
     parser = argparse.ArgumentParser(
-        description="Explore the current Week 4 agent with a real local model."
+        description="Run the tiny_llm coding-agent harness with a real local model."
     )
     parser.add_argument("task", nargs="+", help="one natural-language goal")
     parser.add_argument(
@@ -50,6 +57,18 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def parse_allowed_commands(values: list[str]) -> tuple[tuple[str, ...], ...]:
+    """
+    Splits CLI ``--allow-command`` strings into exact argument tuples.
+
+    Args:
+        values: Raw command strings passed via ``--allow-command``.
+
+    Returns:
+        Tuple of non-empty command argument tuples.
+
+    Raises:
+        ValueError: If any command string splits into an empty sequence.
+    """
     commands = []
     for value in values:
         command = tuple(shlex.split(value))
@@ -60,6 +79,20 @@ def parse_allowed_commands(values: list[str]) -> tuple[tuple[str, ...], ...]:
 
 
 def receipt_path(root: Path, raw: Path | None) -> Path | None:
+    """
+    Validates and resolves an optional workspace-relative receipt log path.
+
+    Args:
+        root: Resolved workspace root directory.
+        raw: Optional relative path supplied via ``--receipt-log``.
+
+    Returns:
+        Resolved file path under ``root``, or None when ``raw`` is None.
+
+    Raises:
+        ValueError: If ``raw`` is absolute, traverses parent directories, or
+            has a missing parent directory.
+    """
     if raw is None:
         return None
     if raw.is_absolute() or ".." in raw.parts or not raw.name:
@@ -70,7 +103,16 @@ def receipt_path(root: Path, raw: Path | None) -> Path | None:
     return path
 
 
-def confirm_tool(action) -> bool:
+def confirm_tool(action: harness.ToolAction) -> bool:
+    """
+    Prompts a TTY operator to approve or deny a side-effecting tool action.
+
+    Args:
+        action: Validated tool action awaiting operator confirmation.
+
+    Returns:
+        True only when an interactive TTY operator explicitly answers yes.
+    """
     payload = {"tool": action.tool, **action.arguments}
     print("\napproval requested> " + json.dumps(payload, sort_keys=True))
     if action.tool == "run_command":
@@ -93,22 +135,43 @@ def confirm_tool(action) -> bool:
     return approved
 
 
-def show_event(agent, event) -> None:
+def show_event(event: harness.AgentEvent) -> None:
+    """
+    Prints one step's model response, parsed tool action, and tool observation.
+
+    Args:
+        event: Auditable agent event emitted by the session loop.
+    """
     print(f"\n[{event.step}] model> {event.response}")
-    if isinstance(event.action, agent.ToolAction):
+    if isinstance(event.action, harness.ToolAction):
         payload = {"tool": event.action.tool, **event.action.arguments}
         print("action> " + json.dumps(payload, sort_keys=True))
     if event.result is not None:
         print(f"observation> {event.result}")
 
 
-def show_file_tool_changes(paths) -> None:
+def show_file_tool_changes(paths: Sequence[str]) -> None:
+    """
+    Prints the JSON list of workspace-relative paths modified by file tools.
+
+    Args:
+        paths: Sequence of modified relative file paths.
+    """
     print("file-tool changes> " + json.dumps(list(paths)))
 
 
-def main() -> int:
+def main(argv: Sequence[str] | None = None) -> int:
+    """
+    Parses CLI options, initializes the workspace and local model, and runs the agent.
+
+    Args:
+        argv: Optional argument list; defaults to ``sys.argv[1:]`` when None.
+
+    Returns:
+        0 if the agent completed its task, 1 otherwise.
+    """
     parser = build_parser()
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     task = " ".join(args.task).strip()
     if not task:
         parser.error("task must not be empty")
@@ -118,18 +181,18 @@ def main() -> int:
         parser.error("--root must be a pre-created directory")
     try:
         commands = parse_allowed_commands(args.allow_command)
-        policy = agent.ToolPolicy(
+        policy = harness.ToolPolicy(
             args.root,
             allow_writes=args.allow_writes,
             allowed_commands=commands,
         )
         log_path = receipt_path(policy.root, args.receipt_log)
-        store = agent.ReceiptStore(log_path)
+        store = harness.ReceiptStore(log_path)
     except ValueError as error:
         parser.error(str(error))
 
-    workspace = agent.Workspace(policy, confirm_tool, store)
-    limits = agent.AgentLimits(max_steps=args.max_steps)
+    workspace = harness.Workspace(policy, confirm_tool, store)
+    limits = harness.AgentLimits(max_steps=args.max_steps)
     model_name = shortcut_name_to_full_name(args.model)
 
     try:
@@ -140,7 +203,7 @@ def main() -> int:
     except Exception as error:
         parser.exit(1, f"error: could not load local model {model_name}: {error}\n")
 
-    def generate(messages):
+    def generate(messages: list[dict[str, str]]) -> str:
         from mlx_lm import generate as mlx_generate
 
         prompt = tokenizer.apply_chat_template(
@@ -165,12 +228,12 @@ def main() -> int:
         print("receipt log> " + str(log_path))
 
     with mx.stream(mx.gpu if args.device == "gpu" else mx.cpu):
-        result = agent.run_agent(
+        result = harness.run_agent(
             task,
             generate,
             workspace,
             limits,
-            lambda event: show_event(agent, event),
+            show_event,
         )
 
     if result.completed:

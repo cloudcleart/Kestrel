@@ -13,6 +13,7 @@ LAYER_RANK: dict[str, int] = {
     "runtime": 2,
     "serving": 3,
     "harness": 4,
+    "cli": 5,
 }
 
 # Allowed intra-harness subpackage dependencies (imports point strictly downward).

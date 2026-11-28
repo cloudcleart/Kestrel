@@ -1,0 +1,51 @@
+"""Smoke tests for CLI argument parsers under tiny_llm.cli."""
+
+from pathlib import Path
+
+import pytest
+
+from tiny_llm.cli import agent as agent_cli
+from tiny_llm.cli import batch as batch_cli
+from tiny_llm.cli import generate as generate_cli
+
+
+def test_generate_cli_parser_defaults_and_flags():
+    args = generate_cli.build_parser().parse_args(
+        ["--model", "qwen3-4b", "--loader", "week3", "--enable-thinking"]
+    )
+    assert args.model == "qwen3-4b"
+    assert args.loader == "week3"
+    assert args.enable_thinking is True
+    assert args.device == "gpu"
+
+
+def test_batch_cli_parser_defaults_and_flags():
+    args = batch_cli.build_parser().parse_args(
+        ["--loader", "week3", "--batch-size", "4", "--max-seq-len", "256"]
+    )
+    assert args.loader == "week3"
+    assert args.batch_size == 4
+    assert args.max_seq_len == 256
+
+
+def test_agent_cli_parser_and_helpers(tmp_path: Path):
+    args = agent_cli.build_parser().parse_args(
+        [
+            "--root",
+            str(tmp_path),
+            "--allow-writes",
+            "--allow-command",
+            "pytest -q",
+            "fix",
+            "bug",
+        ]
+    )
+    assert args.root == tmp_path
+    assert args.allow_writes is True
+    assert args.task == ["fix", "bug"]
+    assert agent_cli.parse_allowed_commands(args.allow_command) == (("pytest", "-q"),)
+    assert agent_cli.receipt_path(tmp_path, Path("receipts.jsonl")) == (
+        tmp_path / "receipts.jsonl"
+    )
+    with pytest.raises(ValueError, match="workspace-relative"):
+        agent_cli.receipt_path(tmp_path, Path("../escape.jsonl"))
