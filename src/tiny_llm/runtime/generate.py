@@ -1,4 +1,5 @@
-from typing import Callable, NamedTuple
+from collections.abc import Callable, Sequence
+from typing import Any, NamedTuple
 
 import mlx.core as mx
 from mlx_lm.tokenizer_utils import TokenizerWrapper
@@ -10,12 +11,70 @@ from ..models.qwen3 import (
 )
 
 
-def _release_kv_cache(kv_cache):
-    """Release every layer's request cache, including any owned physical pages."""
+def _release_kv_cache(kv_cache: Sequence[Any] | None) -> None:
+    """
+    Releases every layer's request cache, including any owned physical pages.
+
+    Args:
+        kv_cache: Sequence of per-layer cache objects exposing an optional
+            ``release()`` method, or None.
+    """
     if kv_cache is None:
         return
     for layer in kv_cache:
-        layer.release()
+        release = getattr(layer, "release", None)
+        if release is not None:
+            release()
+
+
+def generate_tokens(
+    model: Any,
+    prompt_tokens: Sequence[int],
+    cache_factory: Callable[[], Sequence[Any]],
+    max_tokens: int,
+    eos_token_id: int | None = None,
+) -> list[int]:
+    """
+    Greedily decodes up to ``max_tokens`` token IDs using a fresh request KV cache.
+
+    Does not print or perform chat-template formatting, making it suitable for
+    programmatic callers such as the agent harness.
+
+    Args:
+        model: Callable accepting ``(tokens, offset, caches)`` and returning
+            logits of shape ``(1, L, V)``.
+        prompt_tokens: Encoded prompt token IDs to prefill on step 0.
+        cache_factory: Zero-argument callable creating one fresh per-layer KV
+            cache sequence for this request.
+        max_tokens: Positive upper bound on the number of newly generated tokens.
+        eos_token_id: Optional stop token ID; generation halts immediately when
+            predicted and does not include it in the returned list.
+
+    Returns:
+        List of generated token IDs excluding prompt tokens and ``eos_token_id``.
+
+    Raises:
+        ValueError: If ``max_tokens`` is not positive.
+    """
+    if max_tokens <= 0:
+        raise ValueError("max_tokens must be positive")
+
+    tokens = mx.array([list(prompt_tokens)])
+    caches = list(cache_factory())
+    output: list[int] = []
+    offset = 0
+    try:
+        for _ in range(max_tokens):
+            logits = model(tokens, offset, caches)
+            token = int(mx.argmax(logits[:, -1, :], axis=-1).item())
+            if eos_token_id is not None and token == eos_token_id:
+                break
+            output.append(token)
+            offset += int(tokens.size)
+            tokens = mx.array([[token]])
+        return output
+    finally:
+        _release_kv_cache(caches)
 
 
 def simple_generate(

@@ -1,6 +1,7 @@
 """Single-request inference runtime: KV caches, samplers, and generation loops."""
 
 from .generate import (
+    generate_tokens,
     simple_generate,
     simple_generate_with_kv_cache,
     speculative_generate,
@@ -15,6 +16,7 @@ __all__ = [
     "TinyKvFullCache",
     "TinyKvPagedCache",
     "TinyKvPagedPool",
+    "generate_tokens",
     "make_sampler",
     "simple_generate",
     "simple_generate_with_kv_cache",
