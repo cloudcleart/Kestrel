@@ -2,7 +2,7 @@
 
 import pytest
 
-from tiny_llm.agent import EvaluationCheck, EvaluationReport
+from tiny_llm.harness import EvaluationCheck, EvaluationReport
 
 
 @pytest.mark.parametrize("failed_index", [None, 0, 1, 2])

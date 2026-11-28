@@ -2,7 +2,7 @@
 
 import pytest
 
-from tiny_llm.agent import (
+from tiny_llm.harness import (
     AgentEvent,
     AgentRun,
     EvaluationCase,
