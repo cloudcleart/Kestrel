@@ -3,8 +3,7 @@ from typing import Optional
 
 import mlx.core as mx
 
-from extensions import tiny_llm_ext
-
+from .kernels.paged_cache import paged_cache_update
 from .kv_cache import TinyKvCache
 
 
@@ -239,17 +238,17 @@ class TinyKvPagedPool:
         assert key.shape[3] == D
         assert 0 <= start <= capacity
 
-        # The extension updates one page in each backing tensor and returns the
-        # updated MLX arrays; contiguous inputs satisfy its buffer requirements.
-        self._key_pages = tiny_llm_ext.paged_cache_update(
+        # The kernel updates one page in each backing tensor and returns the
+        # updated MLX arrays.
+        self._key_pages = paged_cache_update(
             self._key_pages,
-            mx.contiguous(key),
+            key,
             page_id,
             start,
         )
-        self._value_pages = tiny_llm_ext.paged_cache_update(
+        self._value_pages = paged_cache_update(
             self._value_pages,
-            mx.contiguous(value),
+            value,
             page_id,
             start,
         )

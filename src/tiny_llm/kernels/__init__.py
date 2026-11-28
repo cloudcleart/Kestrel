@@ -10,6 +10,7 @@ from .attention import (
 )
 from .basics import linear, silu, softmax
 from .fused import FastRMSNorm, FastRoPE, swiglu
+from .paged_cache import paged_cache_update
 from .quantize import (
     QuantizedWeights,
     dequantize_linear,
@@ -33,6 +34,7 @@ __all__ = [
     "linear",
     "mlx_quantized_linear",
     "paged_attention",
+    "paged_cache_update",
     "quantized_embedding",
     "quantized_linear",
     "quantized_matmul",
