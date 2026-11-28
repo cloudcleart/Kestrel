@@ -7,6 +7,16 @@ from ._ext import tiny_llm_ext
 
 
 def dequantize_linear(mx_layer: Any) -> mx.array:
+    """
+    Dequantizes an MLX quantized linear layer weight matrix to bfloat16.
+
+    Args:
+        mx_layer: MLX quantized layer exposing weight, scales, biases,
+            group_size, and bits attributes.
+
+    Returns:
+        Dense weight tensor in bfloat16 with shape (O, I).
+    """
     w = mx.dequantize(
         mx_layer.weight,
         mx_layer.scales,
@@ -18,6 +28,10 @@ def dequantize_linear(mx_layer: Any) -> mx.array:
 
 
 class QuantizedWeights:
+    """
+    Packed affine-quantized weight container and kernel dispatch options.
+    """
+
     def __init__(
         self,
         scales: mx.array,
@@ -30,6 +44,20 @@ class QuantizedWeights:
         use_split_k_matmul: bool = False,
         use_mlx_quantized_linear: bool = False,
     ):
+        """
+        Initializes a quantized weight descriptor with kernel schedule flags.
+
+        Args:
+            scales: Per-group scale tensor with shape (O, I // group_size).
+            biases: Optional per-group affine bias tensor with shape (O, I // group_size).
+            group_size: Number of consecutive input weights sharing each scale and bias.
+            bits: Quantization bit-width per weight (e.g., 4).
+            weight: Packed uint32 weight tensor with shape (O, I // (32 // bits)).
+            use_simdgroup_matmul: Whether matrix-shaped prefill uses the simdgroup matmul kernel.
+            use_simdgroup_matvec: Whether small-row inputs (<= 8 rows) use the cooperative matvec kernel.
+            use_split_k_matmul: Whether prefill matmul uses the split-K reduction schedule.
+            use_mlx_quantized_linear: Whether to dispatch to MLX's built-in quantized linear kernel.
+        """
         self.scales = scales
         self.biases = biases
         self.group_size = group_size
@@ -48,6 +76,20 @@ class QuantizedWeights:
         use_split_k_matmul: bool = False,
         use_mlx_quantized_linear: bool = False,
     ) -> "QuantizedWeights":
+        """
+        Constructs a QuantizedWeights instance from an MLX quantized layer.
+
+        Args:
+            mlx_layer: MLX quantized layer providing weight, scales, biases,
+                group_size, and bits.
+            use_simdgroup_matmul: Whether matrix-shaped prefill uses the simdgroup matmul kernel.
+            use_simdgroup_matvec: Whether small-row inputs (<= 8 rows) use the cooperative matvec kernel.
+            use_split_k_matmul: Whether prefill matmul uses the split-K reduction schedule.
+            use_mlx_quantized_linear: Whether to dispatch to MLX's built-in quantized linear kernel.
+
+        Returns:
+            QuantizedWeights with scales and optional biases cast to bfloat16.
+        """
         biases = mlx_layer.biases
         return QuantizedWeights(
             scales=mlx_layer.scales.astype(mx.bfloat16),
@@ -67,6 +109,17 @@ def mlx_quantized_linear(
     w: QuantizedWeights,
     bias: mx.array | None = None,
 ) -> mx.array:
+    """
+    Applies a quantized linear projection using MLX's built-in kernel: y = x W^T + b.
+
+    Args:
+        x: Activation tensor with shape (..., I).
+        w: Packed quantized weights representing a matrix of logical shape (O, I).
+        bias: Optional bias tensor with shape (O,), added to each output vector.
+
+    Returns:
+        Output tensor with shape (..., O).
+    """
     result = mx.quantized_matmul(
         x,
         w.weight,
@@ -90,6 +143,24 @@ def quantized_matmul(
     use_simdgroup: bool = False,
     use_split_k: bool = False,
 ) -> mx.array:
+    """
+    Multiplies dense activations by packed quantized weights via the custom Metal kernel.
+
+    Args:
+        scales: Per-group quantization scales matching the packed layout of b.
+        biases: Per-group affine quantization biases matching scales.
+        group_size: Number of logical weights per quantization group.
+        bits: Quantization bit-width per weight.
+        a: Activation tensor with shape (..., K) and at least one dimension.
+        b: Packed uint32 weight matrix of logical shape (N, K) when transpose_b is True,
+            or (K, N) otherwise.
+        transpose_b: Whether b is stored transposed as (N, K).
+        use_simdgroup: Whether to dispatch to the simdgroup-accelerated Metal kernel.
+        use_split_k: Whether to use the split-K reduction schedule along K.
+
+    Returns:
+        Output tensor with shape (..., N).
+    """
     if a.ndim == 0:
         raise ValueError("quantized_matmul expects at least one activation dimension")
 
@@ -118,6 +189,20 @@ def dequantize_weights(
     group_size: int,
     bits: int,
 ) -> mx.array:
+    """
+    Unpacks 4-bit uint32 weights and applies per-group affine scaling to bfloat16.
+
+    Args:
+        weight: Packed uint32 tensor with shape (..., W_packed), where each uint32
+            holds 32 // bits consecutive logical weights.
+        scales: Per-group scale tensor with shape (..., W_logical // group_size).
+        biases: Optional per-group bias tensor with the same shape as scales.
+        group_size: Positive number of logical weights sharing each scale and bias.
+        bits: Quantization bit-width per weight (currently must be 4).
+
+    Returns:
+        Dequantized bfloat16 tensor with shape (..., W_logical).
+    """
     if bits != 4:
         raise ValueError(f"only 4-bit weights are supported, got bits={bits}")
     if group_size <= 0:
@@ -174,6 +259,22 @@ def quantized_matvec_custom(
     b: mx.array,
     transpose_b: bool = False,
 ) -> mx.array:
+    """
+    Runs the simdgroup-accelerated quantized matrix-vector/matrix multiplication kernel.
+
+    Args:
+        scales: Per-group quantization scales matching the packed layout of b.
+        biases: Per-group affine quantization biases matching scales.
+        group_size: Number of logical weights per quantization group.
+        bits: Quantization bit-width per weight.
+        a: Activation tensor with shape (..., K).
+        b: Packed uint32 weight matrix of logical shape (N, K) when transpose_b is True,
+            or (K, N) otherwise.
+        transpose_b: Whether b is stored transposed as (N, K).
+
+    Returns:
+        Output tensor with shape (..., N).
+    """
     return quantized_matmul(
         scales=scales,
         biases=biases,
@@ -195,6 +296,22 @@ def quantized_matmul_vanilla(
     b: mx.array,
     transpose_b: bool = False,
 ) -> mx.array:
+    """
+    Runs the baseline (non-simdgroup) quantized matrix multiplication kernel.
+
+    Args:
+        scales: Per-group quantization scales matching the packed layout of b.
+        biases: Per-group affine quantization biases matching scales.
+        group_size: Number of logical weights per quantization group.
+        bits: Quantization bit-width per weight.
+        a: Activation tensor with shape (..., K).
+        b: Packed uint32 weight matrix of logical shape (N, K) when transpose_b is True,
+            or (K, N) otherwise.
+        transpose_b: Whether b is stored transposed as (N, K).
+
+    Returns:
+        Output tensor with shape (..., N).
+    """
     return quantized_matmul(
         scales=scales,
         biases=biases,
@@ -212,6 +329,20 @@ def quantized_linear(
     w: QuantizedWeights,
     bias: mx.array | None = None,
 ) -> mx.array:
+    """
+    Applies a 4-bit quantized linear transformation: y = x W^T + b.
+
+    Dispatches to the cooperative matvec kernel for small batch/sequence counts
+    (<= 8 rows) and to the configured matmul kernel for larger inputs.
+
+    Args:
+        x: Input tensor with shape (..., I), where I is the logical input dimension.
+        w: Packed 4-bit quantized weight container representing shape (O, I).
+        bias: Optional bias tensor with shape (O,), added to each output vector.
+
+    Returns:
+        Output tensor with shape (..., O).
+    """
     if w.use_mlx_quantized_linear:
         return mlx_quantized_linear(x, w, bias)
 
@@ -263,7 +394,16 @@ def quantized_linear(
 
 
 def quantized_embedding(x: mx.array, w: QuantizedWeights) -> mx.array:
-    """Fuse token lookup, W4 unpacking, and dequantization in the custom kernel."""
+    """
+    Looks up and dequantizes rows of a packed 4-bit embedding table in one kernel.
+
+    Args:
+        x: Token index tensor of int32 or uint32 dtype with shape (...).
+        w: Packed 4-bit embedding weights with group_size=128 and logical shape (V, D).
+
+    Returns:
+        Dequantized embedding tensor in bfloat16 with shape (..., D).
+    """
     if w.group_size != 128:
         raise ValueError("custom embedding requires group_size=128")
     if x.dtype not in (mx.int32, mx.uint32):

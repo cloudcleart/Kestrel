@@ -3,6 +3,16 @@ import math
 
 
 def softmax(x: mx.array, axis: int) -> mx.array:
+    """
+    Applies the softmax function along the specified axis.
+
+    Args:
+        x: Input tensor of any shape.
+        axis: Dimension along which softmax is computed so values sum to 1.
+
+    Returns:
+        Tensor with the same shape as x containing normalized probabilities.
+    """
     # TODO: manual implementation
     return mx.softmax(x, axis=axis)
 
