@@ -2,10 +2,14 @@
 
 from .actions import (
     TOOL_FIELDS,
+    TOOL_SPECS,
     AgentAction,
     AgentError,
     FinalAction,
     ToolAction,
+    ToolHost,
+    ToolPolicyView,
+    ToolSpec,
     build_system_prompt,
     parse_action,
 )
@@ -17,12 +21,16 @@ from .messages import (
 
 __all__ = [
     "TOOL_FIELDS",
+    "TOOL_SPECS",
     "AgentAction",
     "AgentError",
     "FinalAction",
     "Generate",
     "Message",
     "ToolAction",
+    "ToolHost",
+    "ToolPolicyView",
+    "ToolSpec",
     "build_system_prompt",
     "initial_messages",
     "parse_action",
