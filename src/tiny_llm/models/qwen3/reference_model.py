@@ -234,7 +234,7 @@ class Qwen3TransformerBlock:
         return residual + x
 
 
-class Qwen3ModelWeek1:
+class Qwen3ReferenceModel:
     def __init__(self, mlx_model: Any):
         """
         Args:
@@ -315,3 +315,6 @@ class Qwen3ModelWeek1:
         if self.w_lm_head is not None:
             return linear(x, self.w_lm_head)
         return self.embedding.as_linear(x)
+
+
+Qwen3ModelWeek1 = Qwen3ReferenceModel

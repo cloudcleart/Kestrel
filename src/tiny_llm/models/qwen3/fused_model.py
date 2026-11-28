@@ -282,7 +282,7 @@ class Qwen3TransformerBlock:
         return hidden + mlp_output
 
 
-class Qwen3ModelWeek2:
+class Qwen3FusedModel:
     def __init__(
         self,
         mlx_model: Any,
@@ -460,3 +460,6 @@ class Qwen3ModelWeek2:
         if self.w_lm_head is not None:
             return _linear(hidden, self.w_lm_head)
         return self.embedding.as_linear(hidden)
+
+
+Qwen3ModelWeek2 = Qwen3FusedModel

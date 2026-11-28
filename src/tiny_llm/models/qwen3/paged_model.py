@@ -219,7 +219,7 @@ def is_qwen3_moe_sparse_layer(args: Any, layer_idx: int) -> bool:
     )
 
 
-class Qwen3ModelWeek3:
+class Qwen3PagedModel:
     def __init__(
         self,
         mlx_model: Any,
@@ -363,3 +363,6 @@ class Qwen3ModelWeek3:
             return quantized_linear(h, self.w_lm_head)
         else:
             return self.embedding.as_linear(h)
+
+
+Qwen3ModelWeek3 = Qwen3PagedModel
