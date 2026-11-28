@@ -2,9 +2,6 @@
 
 from typing import Any
 
-from ..qwen3_week1 import Qwen3ModelWeek1
-from ..qwen3_week2 import Qwen3ModelWeek2
-from ..qwen3_week3 import Qwen3ModelWeek3
 from .layers import (
     Embedding,
     Moe,
@@ -14,6 +11,15 @@ from .layers import (
     SimpleMultiHeadAttention,
     grouped_expert_linear,
     route_topk,
+)
+from .qwen3 import (
+    DECODE_ATTENTION_MAX_CONTEXT,
+    DECODE_ATTENTION_MAX_QUERY,
+    WEEK2_CHECKPOINTS,
+    Qwen3ModelWeek1,
+    Qwen3ModelWeek2,
+    Qwen3ModelWeek3,
+    is_qwen3_moe_sparse_layer,
 )
 from .registry import MODEL_SHORTCUTS, shortcut_name_to_full_name
 
@@ -61,16 +67,23 @@ def dispatch_week3_batch_model(model_name: str, mlx_model: Any) -> Any:
 
 
 __all__ = [
+    "DECODE_ATTENTION_MAX_CONTEXT",
+    "DECODE_ATTENTION_MAX_QUERY",
     "Embedding",
     "MODEL_SHORTCUTS",
     "Moe",
     "QuantizedEmbedding",
+    "Qwen3ModelWeek1",
+    "Qwen3ModelWeek2",
+    "Qwen3ModelWeek3",
     "RMSNorm",
     "RoPE",
     "SimpleMultiHeadAttention",
+    "WEEK2_CHECKPOINTS",
     "dispatch_model",
     "dispatch_week3_batch_model",
     "grouped_expert_linear",
+    "is_qwen3_moe_sparse_layer",
     "route_topk",
     "shortcut_name_to_full_name",
 ]
