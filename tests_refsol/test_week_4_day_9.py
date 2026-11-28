@@ -105,7 +105,10 @@ def test_task_0_supplied_capstone_composes_the_completed_active_package(tmp_path
             completed_package / subpackage,
         )
     (completed_package / "__init__.py").write_text("", encoding="utf-8")
-    (completed_package / "kv_cache.py").write_text(
+    runtime_stub = completed_package / "runtime"
+    runtime_stub.mkdir()
+    (runtime_stub / "__init__.py").write_text("", encoding="utf-8")
+    (runtime_stub / "kv_cache.py").write_text(
         "class TinyKvFullCache:\n    pass\n", encoding="utf-8"
     )
     interpreter_paths = (

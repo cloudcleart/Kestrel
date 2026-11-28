@@ -16,7 +16,7 @@ from ..layers.layer_norm import RMSNorm
 from ..layers.rope import RoPE
 
 if TYPE_CHECKING:
-    from ...kv_cache import TinyKvCache
+    from ...runtime.kv_cache import TinyKvCache
 
 WEEK2_CHECKPOINTS = (
     "kv-cache",
@@ -393,7 +393,7 @@ class Qwen3FusedModel:
 
     def create_kv_cache(self) -> list[TinyKvCache]:
         """Create one independent full KV cache for every Transformer layer."""
-        from ...kv_cache import TinyKvFullCache
+        from ...runtime.kv_cache import TinyKvFullCache
 
         # A new list and new cache objects keep cache state scoped to one request.
         return [TinyKvFullCache() for _ in range(self.num_hidden_layers)]

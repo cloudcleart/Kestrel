@@ -15,8 +15,8 @@ from ..layers.embedding import QuantizedEmbedding
 from ..layers.moe import Moe
 
 if TYPE_CHECKING:
-    from ...kv_cache import TinyKvCache
-    from ...paged_kv_cache import TinyKvPagedPool
+    from ...runtime.kv_cache import TinyKvCache
+    from ...runtime.paged_kv_cache import TinyKvPagedPool
 
 
 class Qwen3MultiHeadAttention:
@@ -237,7 +237,7 @@ class Qwen3PagedModel:
         if page_pools is not None:
             self.page_pools = list(page_pools)
         else:
-            from ...paged_kv_cache import TinyKvPagedPool
+            from ...runtime.paged_kv_cache import TinyKvPagedPool
 
             self.page_pools = [
                 TinyKvPagedPool(page_size=self.page_size)
@@ -338,7 +338,7 @@ class Qwen3PagedModel:
         Returns:
             List of layer-scoped paged KV-cache handles for a single request.
         """
-        from ...paged_kv_cache import TinyKvPagedCache
+        from ...runtime.paged_kv_cache import TinyKvPagedCache
 
         # One request gets one cache handle per layer. Requests share storage
         # within a layer, while every handle keeps independent logical metadata.

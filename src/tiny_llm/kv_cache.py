@@ -1,57 +1,12 @@
-from abc import ABC, abstractmethod
 from typing import TYPE_CHECKING, Optional
 
 import mlx.core as mx
 
-from .attention import causal_mask
+from .kernels.attention import causal_mask
+from .runtime.kv_cache import TinyKvCache, TinyKvFullCache  # noqa: F401
 
 if TYPE_CHECKING:
-    from .paged_kv_cache import PagedKvMetadata
-
-
-class TinyKvCache(ABC):
-    @abstractmethod
-    def update_and_fetch(
-        self,
-        key: mx.array,
-        value: mx.array,
-        mask_length: int | None = None,
-        mask: mx.array | str | None = None,
-    ) -> tuple[mx.array, mx.array, int, Optional[mx.array]]:
-        """
-        Update the key-value cache and fetch the updated key-value cache.
-
-        Args:
-            key: The key to update the cache with.
-            value: The value to update the cache with.
-            mask_length: The length of the mask (only used in batching mode)
-            mask: The mask to use (only used in batching mode)
-
-        Returns:
-            The updated keys, updated values, sequence length, and mask. On
-            On Week 2 Day 1, the mask is passed through unchanged. Week 3 Day 1
-            uses the sequence length and mask to construct a dense batch.
-        """
-
-    def release(self):
-        pass
-
-    def materialize(self):
-        """Evaluate owned K/V storage without changing its logical layout."""
-        pass
-
-    def update_and_fetch_paged(
-        self,
-        key: mx.array,
-        value: mx.array,
-        mask_length: int | None = None,
-        mask: mx.array | str | None = None,
-    ) -> "PagedKvMetadata":
-        # Week 3 requires explicit paged metadata; passing a dense cache is a programming error.
-        raise ValueError("cache does not support paged runtime metadata")
-
-    def rewind(self, n: int):
-        pass
+    from .runtime.paged_kv_cache import PagedKvMetadata
 
 
 class BatchingKvCache(TinyKvCache):
@@ -214,56 +169,4 @@ class BatchingKvCache(TinyKvCache):
             self.kv_caches[id] = None
 
 
-class TinyKvFullCache(TinyKvCache):
-    def __init__(self):
-        self.key_values = None
-        self.offset = 0
-
-    def update_and_fetch(
-        self,
-        key: mx.array,
-        value: mx.array,
-        mask_length: int | None = None,
-        mask: mx.array | str | None = None,
-    ) -> tuple[mx.array, mx.array, int, Optional[mx.array]]:
-        """
-        Update the full key-value cache and fetch the updated cache.
-
-        Args:
-            key: The key states to append. Shape: (B, H, L_new, D).
-            value: The value states to append. Shape: (B, H, L_new, D).
-            mask_length: The length of the mask (only used in batching mode).
-            mask: The mask to use (only used in batching mode).
-
-        Returns:
-            The updated key cache, updated value cache, total sequence length,
-            and the mask passed through unchanged.
-        """
-        if self.key_values is None:
-            self.key_values = (key, value)
-        else:
-            cached_key, cached_value = self.key_values
-            self.key_values = (
-                mx.concat([cached_key, key], axis=2),
-                mx.concat([cached_value, value], axis=2),
-            )
-
-        self.offset += key.shape[2]
-        key_cache, value_cache = self.key_values
-        return key_cache, value_cache, self.offset, mask
-
-    def materialize(self):
-        if self.key_values is not None:
-            # MLX evaluates lazily, so force both cached tensors to be computed.
-            mx.eval(*self.key_values)
-
-    def rewind(self, n: int):
-        if n <= 0 or self.key_values is None:
-            return
-
-        # Clamp the retained sequence length at zero when rewinding past the cache.
-        keep_len = max(self.offset - n, 0)
-        key, value = self.key_values
-        # The sequence dimension is axis 2 for tensors shaped (B, H, L, D).
-        self.key_values = (key[:, :, :keep_len, :], value[:, :, :keep_len, :])
-        self.offset = keep_len
+__all__ = ["BatchingKvCache", "TinyKvCache", "TinyKvFullCache"]

@@ -8,7 +8,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from ..kv_cache import TinyKvFullCache
+from ..runtime.kv_cache import TinyKvFullCache
 from .eval.evaluation import EvaluationCase, EvaluationReport, evaluate_run
 from .protocol.actions import AgentError
 from .protocol.messages import Generate, Message
