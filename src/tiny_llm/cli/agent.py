@@ -31,10 +31,28 @@ def build_parser() -> argparse.ArgumentParser:
         help="pre-created disposable workspace containing no secrets",
     )
     parser.add_argument("--model", default="qwen3-4b")
+    parser.add_argument(
+        "--backend",
+        choices=["tiny_llm", "mlx"],
+        default="tiny_llm",
+        help="inference backend: tiny_llm ServingEngine (default) or mlx_lm.generate",
+    )
+    parser.add_argument(
+        "--loader",
+        choices=["week2", "week3"],
+        default="week3",
+        help="tiny_llm model tier when --backend tiny_llm is selected",
+    )
+    parser.add_argument(
+        "--server-url",
+        default=None,
+        help="optional OpenAI-compatible HTTP server URL (e.g. http://127.0.0.1:8000)",
+    )
     parser.add_argument("--device", choices=["cpu", "gpu"], default="gpu")
     parser.add_argument("--enable-thinking", action="store_true")
     parser.add_argument("--max-steps", type=int, default=8)
     parser.add_argument("--max-tokens", type=int, default=256)
+    parser.add_argument("--max-seq-len", type=int, default=4096)
     parser.add_argument(
         "--allow-writes",
         action="store_true",
@@ -195,31 +213,6 @@ def main(argv: Sequence[str] | None = None) -> int:
     limits = harness.AgentLimits(max_steps=args.max_steps)
     model_name = shortcut_name_to_full_name(args.model)
 
-    try:
-        import mlx.core as mx
-        from mlx_lm import load
-
-        mlx_model, tokenizer = load(model_name)
-    except Exception as error:
-        parser.exit(1, f"error: could not load local model {model_name}: {error}\n")
-
-    def generate(messages: list[dict[str, str]]) -> str:
-        from mlx_lm import generate as mlx_generate
-
-        prompt = tokenizer.apply_chat_template(
-            messages,
-            tokenize=False,
-            add_generation_prompt=True,
-            enable_thinking=args.enable_thinking,
-        )
-        return mlx_generate(
-            mlx_model,
-            tokenizer,
-            prompt,
-            max_tokens=args.max_tokens,
-            verbose=False,
-        )
-
     print("model> " + model_name)
     print("workspace> " + str(policy.root))
     print("goal> " + task)
@@ -227,14 +220,71 @@ def main(argv: Sequence[str] | None = None) -> int:
     if log_path is not None:
         print("receipt log> " + str(log_path))
 
-    with mx.stream(mx.gpu if args.device == "gpu" else mx.cpu):
-        result = harness.run_agent(
-            task,
-            generate,
-            workspace,
-            limits,
-            show_event,
+    if args.server_url is not None:
+        generate = harness.make_http_chat_generator(
+            args.server_url,
+            model=model_name,
+            max_tokens=args.max_tokens,
+            enable_thinking=args.enable_thinking,
         )
+        result = harness.run_agent(task, generate, workspace, limits, show_event)
+    else:
+        try:
+            import mlx.core as mx
+            from mlx_lm import load
+
+            mlx_model, tokenizer = load(model_name)
+        except Exception as error:
+            parser.exit(1, f"error: could not load local model {model_name}: {error}\n")
+
+        with mx.stream(mx.gpu if args.device == "gpu" else mx.cpu):
+            if args.backend == "tiny_llm":
+                from tiny_llm import models
+                from tiny_llm.serving import ServingEngine
+
+                if args.loader == "week2":
+                    tiny_model = models.dispatch_week3_batch_model(
+                        model_name, mlx_model
+                    )
+                else:
+                    tiny_model = models.dispatch_model(model_name, mlx_model, week=3)
+                with ServingEngine(
+                    tiny_model,
+                    tokenizer,
+                    max_batch_size=1,
+                    max_seq_len=args.max_seq_len,
+                    model_name=model_name,
+                ) as engine:
+                    generate = harness.make_serving_generator(
+                        engine,
+                        max_tokens=args.max_tokens,
+                        enable_thinking=args.enable_thinking,
+                    )
+                    result = harness.run_agent(
+                        task, generate, workspace, limits, show_event
+                    )
+            else:
+
+                def generate(messages: list[dict[str, str]]) -> str:
+                    from mlx_lm import generate as mlx_generate
+
+                    prompt = tokenizer.apply_chat_template(
+                        messages,
+                        tokenize=False,
+                        add_generation_prompt=True,
+                        enable_thinking=args.enable_thinking,
+                    )
+                    return mlx_generate(
+                        mlx_model,
+                        tokenizer,
+                        prompt,
+                        max_tokens=args.max_tokens,
+                        verbose=False,
+                    )
+
+                result = harness.run_agent(
+                    task, generate, workspace, limits, show_event
+                )
 
     if result.completed:
         print("\nfinished> " + (result.final or ""))

@@ -26,7 +26,11 @@ from .eval import (
     ResultExpectation,
     evaluate_run,
 )
-from .model_client import generate_response
+from .model_client import (
+    generate_response,
+    make_http_chat_generator,
+    make_serving_generator,
+)
 from .protocol import (
     AgentError,
     FinalAction,
@@ -95,6 +99,8 @@ __all__ = [
     "generate_response",
     "initial_messages",
     "inspect_checkpoint",
+    "make_http_chat_generator",
+    "make_serving_generator",
     "parse_action",
     "resume_agent",
     "resume_with_steering",

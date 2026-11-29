@@ -620,9 +620,12 @@ class ServingEngine:
                 if finished:
                     break
                 if not got_any:
-                    if not self.has_pending_work():
+                    if self.has_pending_work():
+                        self.step()
+                    elif sub_queue.empty():
+                        # A peer thread holding _lock always enqueues chunks before
+                        # clearing pending work, so an empty queue here means done.
                         break
-                    self.step()
         finally:
             self.cancel(req_id)
             with self._lock:
