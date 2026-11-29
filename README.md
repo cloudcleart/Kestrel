@@ -1,142 +1,185 @@
 # tiny-llm
 
-[![CI (main)](https://github.com/skyzh/tiny-llm/actions/workflows/main.yml/badge.svg)](https://github.com/skyzh/tiny-llm/actions/workflows/main.yml)
+A modular LLM inference, serving, and coding-agent engine for Apple Silicon,
+built on MLX arrays and custom C++/Metal kernels.
 
-tiny-llm is a hands-on course for systems engineers who want to understand LLM
-inference end to end. You can think of it as an LLM-serving counterpart to
-CMU's [Needle](https://github.com/dlsyscourse/hw1/tree/main/python/needle)
-project: build the path that loads a Qwen3 model, turns tokens into logits, and
-generates text.
+> **Upstream attribution**: Forked from [skyzh/tiny-llm](https://github.com/skyzh/tiny-llm).
+> Building on the original course codebase, this fork refactors the project
+> into a strict five-layer architecture (`kernels → models → runtime → serving → harness`),
+> adds a thread-safe `ServingEngine` with an OpenAI-compatible HTTP API, wires
+> the coding-agent harness end-to-end onto the serving stack, and consolidates
+> CLI entrypoints and layered tests.
 
-The course begins with array and matrix operations, then introduces kernels and
-serving machinery as the running model needs them. Keeping the implementation
-small enough to read end to end makes it possible to connect the equations to
-memory traffic, kernel occupancy, KV-cache growth, batching, and request
-scheduling.
+## Highlights
 
-The course is built on MLX arrays and the MLX extension runtime, without using
-high-level neural-network layers. When a chapter teaches an operator, your
-solution implements that operator in Python, C++, or Metal rather than calling
-the corresponding optimized MLX operation. MLX remains the correctness oracle
-and performance baseline.
+- **Custom C++/Metal Kernels (`kernels` + `src/extensions`)**: Hand-written
+  4-bit quantized matvec, fused RMSNorm / RoPE / SwiGLU, FlashAttention,
+  tiled SIMD-matrix and Split-K prefill, direct paged decode attention, and
+  paged FlashAttention.
+- **Multi-Tier Qwen3 Models (`models`)**: Reference, fused-kernel, and
+  paged-KV Qwen3 implementations behind a unified model registry and dispatch
+  interface, plus MoE layers.
+- **Single-Request Runtime (`runtime`)**: Dense and paged KV caches,
+  configurable sampling (`temperature`, `top_p`, `top_k`), autoregressive
+  decoding, and speculative decoding.
+- **Continuous-Batching Serving (`serving`)**: Thread-safe `ServingEngine`
+  with chunked prefill, per-request sampling, streaming, stop sequences, and
+  cancellation, exposed via a zero-dependency OpenAI-compatible HTTP server
+  (`GET /health`, `GET /v1/models`, `POST /v1/chat/completions` JSON & SSE).
+- **Coding-Agent Harness (`harness`)**: Bounded tool-calling loop with
+  workspace isolation, operator approval & effect receipts, checkpoint/resume,
+  receipt-backed context compaction, inspect-and-steer pauses, prefix-reusing
+  branch evaluation, and bounded range-retrievable tool evidence.
 
-## The Learning Path
+## Architecture
 
-The course follows a four-week learning path:
+`src/tiny_llm` follows a strictly downward dependency graph, enforced by AST
+checks in [`tests/test_architecture_layers.py`](tests/test_architecture_layers.py):
 
-- **Week 1: From Matmul to Text.** Build a Qwen3 model directly from `mlx.core`
-  array operations: attention, RoPE, GQA, RMSNorm, the MLP, sampling, and
-  the autoregressive loop.
-- **Week 2: A Step Closer to vLLM.** Add a KV cache, establish a
-  synchronized MLX baseline, and let matched benchmarks choose each optimization.
-  The path moves from quantized decode matvec to fused model kernels, tiled
-  prefill, and split-K where the measured Qwen shapes need it.
-- **Week 3: Build a Mini vLLM.** Introduce continuous
-  batching and chunked admission, then make paged KV the canonical serving
-  layout. Decode attention and FlashAttention learn to read pages directly so
-  the scheduler does not rebuild dense history on every step.
-- **Week 4: Build a Coding Agent.** Start with a bounded, validated agent loop,
-  then connect it to a small workspace. The course is publishing one reviewed
-  checkpoint at a time; Days 1 through 9 now cover inspection, approved edits,
-  one validation command, simple effect receipts, and one visible
-  checkpoint-and-resume boundary, receipt-backed context compaction, and one
-  visible inspect-and-steer pause, and deterministic evaluation of observable
-  outcomes, then tokenizer/KV-prefix reuse for two isolated steered branches
-  and one explicit evidence-backed selection, followed by bounded,
-  range-retrievable evidence for oversized tool results.
+```text
+cli  ──▶  harness  ──▶  serving  ──▶  runtime  ──▶  models  ──▶  kernels  ──▶  src/extensions (C++/Metal)
+```
 
-## Why MLX and Qwen3?
+| Layer | Path | Scope |
+|---|---|---|
+| **Kernels** | `src/tiny_llm/kernels/` | Core primitives (`basics`, `attention`, `fused`, `quantize`, `paged_cache`) and the sole native extension loader (`_ext.py`). |
+| **Models** | `src/tiny_llm/models/` | Model shortcuts (`registry.py`), reusable layers (`layers/`), and Qwen3 tiers (`qwen3/{reference_model,fused_model,paged_model}`). |
+| **Runtime** | `src/tiny_llm/runtime/` | Dense/paged KV caches (`kv_cache`, `paged_kv_cache`), sampling (`sampler`), and single-request / speculative generation (`generate`). |
+| **Serving** | `src/tiny_llm/serving/` | Batched KV cache (`batch_kv_cache`), continuous batching (`batch`), `ServingEngine` (`engine`), and OpenAI-compatible HTTP API (`api`). |
+| **Harness** | `src/tiny_llm/harness/` | Protocol (`protocol/`), workspace/receipts/evidence (`tools/`), loop/checkpoints/steering (`session/`), compaction (`context/`), evaluation (`eval/`), branching (`branching.py`), and serving/HTTP clients (`model_client.py`). |
+| **CLI** | `src/tiny_llm/cli/` | Command-line entrypoints (`generate`, `batch`, `serve`, `agent`). |
 
-Apple silicon provides a practical local environment with one shared memory
-space and direct access to Metal kernels. Students can inspect the complete
-path on one machine instead of depending on an expensive CUDA GPU setup.
+Native C++ and Metal kernel sources reside in `src/extensions/`.
 
-Qwen3-4B is large enough to expose real weight-bandwidth, attention, and cache
-costs, but small enough to iterate on locally. Its grouped-query attention,
-QK normalization, BF16 activations, and 4-bit weights also keep the exercises
-close to current model-serving work.
+## Requirements & Setup
 
-## Start Here
-
-The book is published at
-[skyzh.github.io/tiny-llm](https://skyzh.github.io/tiny-llm/). Begin with the
-[environment setup](https://skyzh.github.io/tiny-llm/setup.html), or verify an
-existing checkout with:
+- macOS on Apple Silicon (Metal GPU required for custom-kernel tiers)
+- Python `>=3.10, <3.13` and [PDM](https://pdm-project.org/)
 
 ```bash
 pdm install -v
+pdm run build-ext
 pdm run check-installation
-pdm run test --week 1 --day 1
 ```
 
-The `tiny_llm` package is where students implement the exercises.
-Reference implementations have been removed from this checkout. Tests and
-benchmarks use `tiny_llm`; `tests_refsol` retains course test templates only.
-Historical book examples using `ref` or `test-refsol` no longer apply. The [book summary](book/src/SUMMARY.md) lists the chapter order;
-implementation, test, and publication readiness is tracked below.
+> Run `pdm run build-ext` to rebuild native extensions whenever files under
+> `src/extensions/src/` change.
 
-## Roadmap
+## Usage
 
-The table tracks implementation (`Code`), tests (`Test`), rendered chapters (`Doc`), and Chi's review of learner-facing material (`Audit`). Week 4 is publishing one reviewed day at a time; Days 1 through 9 are currently available to learners. The Audit column reflects Chi's personal editorial pass on the published course content and is independent of code/test/doc readiness.
+### Single-Request & Speculative Generation
 
-Day 3 can send file contents to the model, modify files after approval, and run
-one exact configured command. Use a disposable workspace without secrets and
-read the [Week 4 overview](book/src/week4-overview.md) before running the loop.
-Day 4 checkpoints a complete tool-observation boundary with the scripted
-model's fake cache metadata, then restores a fresh model without replaying the
-completed edit or command.
-Day 5 compacts older completed effects in the model-visible transcript while
-their exact receipts retain the full action, result, and changed artifacts.
-Day 6 inspects one complete-observation checkpoint, appends one visible operator
-instruction, and resumes a fresh model without replaying the completed effect.
-Day 7 evaluates one completed run from declared final, file, result, and receipt
-facts without grading hidden reasoning or exact transcript shape.
-Day 8 reuses one real tokenizer/KV checkpoint for two differently steered,
-effect-isolated continuations, evaluates both with Day 7's harness, and makes
-one explicit passing selection without pretending completed effects were
-rewound.
-Day 9 stores exact oversized tool-result bytes outside the model prompt, shows
-a bounded identity/digest/head-tail observation, and lets the model retrieve
-one explicit byte range through the existing loop.
+```bash
+# Run Qwen3-0.6B with paged KV & custom kernels (--loader week1 | week2 | week3)
+pdm run main --model qwen3-0.6b --loader week3 --prompt "Explain paged attention."
 
-| Week + Chapter | Topic | Code | Test | Doc | Audit |
-|---|---|---|---|---|---|
-| 1.1 | Attention | ✅ | ✅ | ✅ | ✅ |
-| 1.2 | RoPE | ✅ | ✅ | ✅ | ✅ |
-| 1.3 | Grouped Query Attention | ✅ | ✅ | ✅ | ✅ |
-| 1.4 | RMSNorm and MLP | ✅ | ✅ | ✅ | ✅ |
-| 1.5 | Load the Model | ✅ | ✅ | ✅ | ✅ |
-| 1.6 | Generate Responses (aka Decoding) | ✅ | ✅ | ✅ | ✅ |
-| 1.7 | Sampling | ✅ | ✅ | ✅ | ✅ |
-| 2.1 | KV Cache | ✅ | ✅ | ✅ | 🚧 |
-| 2.2 | Benchmarking and Profiling | ✅ | ✅ | ✅ | 🚧 |
-| 2.3 | Quantize the Model | ✅ | ✅ | ✅ | 🚧 |
-| 2.4 | Fused Model Kernels | ✅ | ✅ | ✅ | 🚧 |
-| 2.5 | Fused Decode Attention | ✅ | ✅ | ✅ | 🚧 |
-| 2.6 | SIMD-Matrix Prefill | ✅ | ✅ | ✅ | 🚧 |
-| 2.7 | Split-K Prefill | ✅ | ✅ | ✅ | 🚧 |
-| 3.1 | Continuous Batching | ✅ | ✅ | ✅ | 🚧 |
-| 3.2 | Chunked Prefill | ✅ | ✅ | ✅ | 🚧 |
-| 3.3 | Paged KV Cache | ✅ | ✅ | ✅ | 🚧 |
-| 3.4 | Direct Paged Attention | ✅ | ✅ | ✅ | 🚧 |
-| 3.5 | Paged FlashAttention | ✅ | ✅ | ✅ | 🚧 |
-| 3.6 (optional) | Speculative Decoding | ✅ | ✅ | ✅ | 🚧 |
-| 3.x (optional) | MoE (Mixture of Experts) | ✅ | ✅ | ✅ | 🚧 |
-| 4.1 | Validated Agent Loop | ✅ | ✅ | ✅ | 🚧 |
-| 4.2 | Inspect a Workspace | ✅ | ✅ | ✅ | 🚧 |
-| 4.3 | Edit, Validate, and Record | ✅ | ✅ | ✅ | 🚧 |
-| 4.4 | Checkpoint and Resume | ✅ | ✅ | ✅ | 🚧 |
-| 4.5 | Compact Completed Work | ✅ | ✅ | ✅ | 🚧 |
-| 4.6 | Inspect and Steer a Paused Agent | ✅ | ✅ | ✅ | 🚧 |
-| 4.7 | Evaluate Observable Outcomes | ✅ | ✅ | ✅ | 🚧 |
-| 4.8 | Fork, Steer, and Select | ✅ | ✅ | ✅ | 🚧 |
-| 4.9 | Bound Tool Evidence | ✅ | ✅ | ✅ | 🚧 |
+# Loader shortcuts
+pdm run main-week1 --model qwen3-0.6b
+pdm run main-week2 --model qwen3-0.6b
+pdm run main-week3 --model qwen3-0.6b
+```
 
-Other topics not covered include quantized or compressed KV caches,
-cross-request prefix caching, fine-tuning, and long-context techniques.
+### Continuous Batching
 
-## Community
+```bash
+pdm run batch-main --model qwen3-0.6b --loader week3 --batch-size 4 --prefill-step 128
+```
 
-Join skyzh's Discord server to study with the tiny-llm community.
+### Local OpenAI-Compatible HTTP Server
 
-[![Join skyzh's Discord Server](book/src/discord-badge.svg)](https://skyzh.dev/join/discord)
+Start `ServingEngine` behind a local HTTP server (built on Python's stdlib
+`ThreadingHTTPServer`, no external web framework required):
+
+```bash
+pdm run serve --model qwen3-0.6b --loader week3 --host 127.0.0.1 --port 8000
+```
+
+Endpoints:
+
+- `GET /health` — liveness probe (`{"status": "ok"}`)
+- `GET /v1/models` — active model metadata
+- `POST /v1/chat/completions` — OpenAI-compatible chat completions supporting
+  JSON responses and `stream: true` SSE, `temperature`, `top_p`, `top_k`,
+  `max_tokens`, and `stop` sequences
+
+Example:
+
+```bash
+curl -s http://127.0.0.1:8000/v1/chat/completions \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "qwen3-0.6b",
+    "messages": [{"role": "user", "content": "Hello!"}],
+    "max_tokens": 128,
+    "stream": false
+  }'
+```
+
+### Local Coding Agent
+
+The coding-agent CLI runs on an embedded `tiny_llm.serving.ServingEngine` by
+default, and can also talk to a running `pdm run serve` instance or fall back
+to `mlx_lm`:
+
+```bash
+# Embedded ServingEngine (default: --backend tiny_llm --loader week3)
+pdm run agent --root /tmp/demo-workspace --model qwen3-4b "Inspect README.md and summarize it."
+
+# Connect to a local OpenAI-compatible server
+pdm run agent --root /tmp/demo-workspace --server-url http://127.0.0.1:8000 "Inspect README.md."
+
+# Enable operator-approved edits, allow-listed validation command, and receipt log
+pdm run agent --root /tmp/demo-workspace \
+  --allow-writes \
+  --allow-command "pytest -q" \
+  --receipt-log receipts.jsonl \
+  "Fix the failing test."
+```
+
+> Always point `--root` to a disposable workspace without secrets when enabling
+> writes or shell commands.
+
+## Testing & Benchmarks
+
+Tests under `tests/` are organized by architecture layer (`kernels`, `models`,
+`runtime`, `serving`, `harness`, `integration`) alongside
+`test_architecture_layers.py`, `test_cli.py`, and `test_dev_tools.py`.
+
+```bash
+# Full test suite
+pdm run test
+
+# Run tests for a single layer
+pdm run pytest tests/kernels
+pdm run pytest tests/serving
+pdm run pytest tests/harness
+
+# Verify architecture import boundaries
+pdm run pytest tests/test_architecture_layers.py
+
+# Filter by course chapter markers or pytest expressions
+pdm run test --week 3 --day 5
+pdm run test --week 2 --day 3 -- -k task_3
+```
+
+Model-dependent tests skip automatically when the corresponding local weights
+are not downloaded.
+
+Available benchmark scripts in `pyproject.toml`:
+
+```bash
+pdm run bench
+pdm run bench-week2-operators
+pdm run bench-serving-progression
+pdm run bench-chunked-prefill
+pdm run bench-week3-attention
+```
+
+## Acknowledgements & License
+
+- **Upstream project**: This repository is forked from
+  [skyzh/tiny-llm](https://github.com/skyzh/tiny-llm) by Alex Chi (`skyzh`)
+  and contributors. The original course book is available at
+  [skyzh.github.io/tiny-llm](https://skyzh.github.io/tiny-llm/).
+- **License**: Released under the [Apache License 2.0](LICENSE), preserving the
+  upstream license.
