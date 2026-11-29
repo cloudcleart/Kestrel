@@ -168,11 +168,11 @@ pdm run check-installation
 pdm run build-ext
 ```
 
-课程入口会复制对应的参考测试到 `tests/`。额外边界测试保留在单独文件中，验收时需要显式运行，以免只验证数值结果而漏掉 `L=8/9` 调度边界：
+课程入口会运行标记为 Week 3 Day 4 的测试，其中包括 `L=8/9` 等边界用例。也可以直接运行边界测试文件。
 
 ```bash
-pdm run test --week 3 --day 4 -- tests/test_week_3_day_4_edges.py -k task_2
-pdm run test --week 3 --day 4 -- tests/test_week_3_day_4_edges.py
+pdm run test --week 3 --day 4
+pdm run pytest tests/integration/test_paged_attention_edges.py -k task_2
 ```
 
 正确性验收应覆盖 L=8/9 的调度边界、BF16 D=128 专用实例、通用 D=32/37 与较宽 head dimension、多页历史前缀、非连续物理页、NaN 尾槽、GQA、空闲 batch 行，以及两种 dtype 和两种 mask。对照使用独立 NumPy float64 方程或可读 Dense Attention，不以测试全绿代替对 Kernel 名称、线程分工和 scratch 配置的源码核对。现有边界文件还包含 scalar/空 token embedding、无 bias、dense cache 拒绝，以及两层小模型连续批处理禁止 dense gather 的测试。

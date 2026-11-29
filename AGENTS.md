@@ -28,7 +28,7 @@ pdm run test --week 1 --day 1
 
 ## Agent Test Workflow
 
-1. Start with the smallest relevant scope (`--week` + `--day`).
+1. Start with the smallest relevant scope. Choose a test module or use `--week` + `--day` for a course chapter.
 2. Use pytest filters via `-- -k ...` to isolate failing tasks.
 3. Run broader suites only after targeted tests pass.
 4. If extension code changed, rebuild extensions before testing.
@@ -39,6 +39,12 @@ Run all tests:
 
 ```bash
 pdm run test
+```
+
+Run tests for one code layer:
+
+```bash
+pdm run pytest tests/runtime
 ```
 
 Run a specific chapter/day:
@@ -55,7 +61,7 @@ pdm run test --week 2 --day 3 -- -k task_3
 pdm run test --week 2 --day 3 -- -k gpu
 ```
 
-Reference implementations and `tests_refsol/` have been removed; all unit tests live directly in `tests/` targeting `tiny_llm`.
+Tests are organized by code layer under `tests/`. Use `pytest.mark.course(week=..., day=...)` to link a test or module to a course chapter. Week 4 selectors include the earlier days in that week.
 
 ## Extension Rebuild Rule
 

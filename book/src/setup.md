@@ -36,17 +36,27 @@ pdm install -v
 
 ```bash
 pdm run check-installation
-# The reference solution should pass all Week 1 tests.
-pdm run test-refsol -- -- -k week_1
+pdm run test --week 1 --day 1
 ```
 
 ## Run Unit Tests
 
-Your code is in `src/tiny_llm`. You can run the unit tests with:
+Tests live under `tests/` and are grouped by code layer. Run the full suite,
+focus on one layer, or select the tests linked to a course chapter:
 
 ```bash
 pdm run test
+pdm run pytest tests/runtime
+pdm run test --week 3 --day 7
 ```
+
+To filter a chapter's tests by name, add pytest arguments after `--`:
+
+```bash
+pdm run test --week 1 --day 3 -- -k task_2
+```
+
+Week 4 runs the selected day and all earlier days in that week.
 
 ## Download the Model Parameters
 
