@@ -36,9 +36,7 @@ built on MLX arrays and custom C++/Metal kernels.
 `src/tiny_llm` follows a strictly downward dependency graph, enforced by AST
 checks in [`tests/test_architecture_layers.py`](tests/test_architecture_layers.py):
 
-```text
-cli  ──▶  harness  ──▶  serving  ──▶  runtime  ──▶  models  ──▶  kernels  ──▶  src/extensions (C++/Metal)
-```
+![tiny-llm architecture](diagrams/architecture.svg)
 
 | Layer | Path | Scope |
 |---|---|---|

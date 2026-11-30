@@ -1,0 +1,138 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1180 516" width="1180" height="516" role="img" aria-label="tiny-llm architecture diagram">
+  <defs>
+    <style>
+      .sans { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; }
+      .mono { font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Monaco, Consolas, monospace; }
+      .title { font-size: 20px; font-weight: 600; fill: #1f1e1c; letter-spacing: -0.015em; }
+      .subtitle { font-size: 13px; font-weight: 400; fill: #736e66; }
+      .kicker { font-size: 10.5px; font-weight: 500; fill: #8c867c; letter-spacing: 0.08em; }
+      .node-title { font-size: 14px; font-weight: 600; fill: #1f1e1c; }
+      .node-sub { font-size: 11.5px; font-weight: 400; fill: #69645c; }
+      .cli-title { font-size: 13px; font-weight: 600; fill: #2c2a27; }
+      .cli-sub { font-size: 11px; fill: #7a746b; }
+      .edge { font-size: 11px; font-weight: 500; fill: #787268; }
+      .zone-label { font-size: 11px; font-weight: 500; fill: #8a847a; letter-spacing: 0.03em; }
+      .dark-title { font-size: 14px; font-weight: 600; fill: #faf9f5; }
+      .dark-sub { font-size: 11.5px; fill: #c8c2b7; }
+      .foot { font-size: 11px; fill: #8c867c; }
+    </style>
+
+    <marker id="arrow" viewBox="0 0 10 10" refX="8.2" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto">
+      <path d="M 1.5 2 L 8.5 5 L 1.5 8 z" fill="#787268" />
+    </marker>
+    <marker id="arrow-terra" viewBox="0 0 10 10" refX="8.2" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto">
+      <path d="M 1.5 2 L 8.5 5 L 1.5 8 z" fill="#c96848" />
+    </marker>
+  </defs>
+
+  <!-- Warm paper canvas -->
+  <rect x="0.5" y="0.5" width="1179" height="515" rx="16" fill="#faf9f5" stroke="#e6e1d6" stroke-width="1" />
+
+  <!-- Editorial Header -->
+  <text x="48" y="44" class="sans title">tiny-llm</text>
+  <text x="132" y="44" class="sans subtitle">Apple Silicon LLM inference, serving &amp; coding-agent architecture</text>
+  <text x="1132" y="43" text-anchor="end" class="mono kicker">MLX · C++ / METAL</text>
+  <line x1="48" y1="64" x2="1132" y2="64" stroke="#eae5da" stroke-width="1" />
+
+  <!-- ==================== CORE INFERENCE ENCLOSURE (soft warm sand) ==================== -->
+  <rect x="254" y="330" width="648" height="114" rx="14" fill="#f2efe7" stroke="#d5cfc2" stroke-width="1.1" stroke-dasharray="5 4" />
+  <text x="886" y="348" text-anchor="end" class="sans zone-label">Core Inference Stack</text>
+
+  <!-- ==================== ROW 1: AGENT CLI -> AGENT HARNESS <-> WORKSPACE ==================== -->
+  <!-- Agent CLI -->
+  <rect x="48" y="114" width="138" height="52" rx="10" fill="#ffffff" stroke="#d5cfc2" stroke-width="1.1" />
+  <text x="117" y="137" text-anchor="middle" class="sans cli-title">Agent CLI</text>
+  <text x="117" y="154" text-anchor="middle" class="mono cli-sub">pdm run agent</text>
+
+  <!-- Agent CLI -> Agent Harness -->
+  <line x1="186" y1="140" x2="250" y2="140" stroke="#787268" stroke-width="1.3" marker-end="url(#arrow)" />
+
+  <!-- Agent Harness (Signature warm terracotta tint, center x=362) -->
+  <rect x="254" y="104" width="216" height="72" rx="12" fill="#f6e6df" stroke="#cf785a" stroke-width="1.3" />
+  <text x="362" y="135" text-anchor="middle" class="sans node-title">Agent Harness</text>
+  <text x="362" y="155" text-anchor="middle" class="sans node-sub" fill="#6f5348">Loop · Compaction · Branching</text>
+
+  <!-- Bidirectional Anthropic curved loop: Agent Harness <-> Workspace & Receipts -->
+  <path d="M 470 126 Q 530 102 588 126" fill="none" stroke="#c96848" stroke-width="1.35" marker-end="url(#arrow-terra)" />
+  <text x="530" y="108" text-anchor="middle" class="sans edge" fill="#a8563b">Tool Action</text>
+
+  <path d="M 588 154 Q 530 178 470 154" fill="none" stroke="#787268" stroke-width="1.3" marker-end="url(#arrow)" />
+  <text x="530" y="179" text-anchor="middle" class="sans edge">Evidence</text>
+
+  <!-- Workspace & Receipts (Environment node) -->
+  <rect x="592" y="106" width="206" height="68" rx="12" fill="#f2efe7" stroke="#c9c2b3" stroke-width="1.2" stroke-dasharray="5 3" />
+  <text x="695" y="136" text-anchor="middle" class="sans node-title">Workspace &amp; Receipts</text>
+  <text x="695" y="155" text-anchor="middle" class="sans node-sub">Sandbox · Policy · Audit</text>
+
+  <!-- ==================== ROW 2: HTTP & BATCH -> SERVING ENGINE ==================== -->
+  <!-- Harness -> Serving Engine (dead-centered spine at x=362) -->
+  <line x1="362" y1="176" x2="362" y2="224" stroke="#787268" stroke-width="1.3" marker-end="url(#arrow)" />
+  <text x="374" y="205" class="sans edge">Chat API</text>
+
+  <!-- HTTP & Batch CLI -->
+  <rect x="48" y="238" width="138" height="52" rx="10" fill="#ffffff" stroke="#d5cfc2" stroke-width="1.1" />
+  <text x="117" y="261" text-anchor="middle" class="sans cli-title">HTTP &amp; Batch</text>
+  <text x="117" y="278" text-anchor="middle" class="mono cli-sub">serve · batch</text>
+
+  <!-- HTTP & Batch -> Serving Engine -->
+  <line x1="186" y1="264" x2="250" y2="264" stroke="#787268" stroke-width="1.3" marker-end="url(#arrow)" />
+
+  <!-- Serving Engine (Muted sage tint, center x=362) -->
+  <rect x="254" y="228" width="216" height="72" rx="12" fill="#e7efe9" stroke="#7ea38c" stroke-width="1.3" />
+  <text x="362" y="259" text-anchor="middle" class="sans node-title">Serving Engine</text>
+  <text x="362" y="279" text-anchor="middle" class="sans node-sub" fill="#4b6154">OpenAI SSE · Continuous Batch</text>
+
+  <!-- ==================== ROW 3: GENERATE CLI -> CORE STACK -> FFI -> METAL ==================== -->
+  <!-- Serving Engine -> Runtime (dead-centered spine at x=362) -->
+  <line x1="362" y1="300" x2="362" y2="354" stroke="#787268" stroke-width="1.3" marker-end="url(#arrow)" />
+  <text x="374" y="321" class="sans edge">Scheduled Batch</text>
+
+  <!-- Generate CLI -->
+  <rect x="48" y="368" width="138" height="52" rx="10" fill="#ffffff" stroke="#d5cfc2" stroke-width="1.1" />
+  <text x="117" y="391" text-anchor="middle" class="sans cli-title">Generate CLI</text>
+  <text x="117" y="408" text-anchor="middle" class="mono cli-sub">pdm run main</text>
+
+  <!-- Generate CLI -> Runtime -->
+  <line x1="186" y1="394" x2="266" y2="394" stroke="#787268" stroke-width="1.3" marker-end="url(#arrow)" />
+  <text x="220" y="384" text-anchor="middle" class="sans edge">Direct</text>
+
+  <!-- Runtime (center x=362) -->
+  <rect x="270" y="358" width="184" height="72" rx="11" fill="#ffffff" stroke="#ccc6b8" stroke-width="1.2" />
+  <text x="362" y="389" text-anchor="middle" class="sans node-title">Runtime</text>
+  <text x="362" y="409" text-anchor="middle" class="sans node-sub">Paged KV · Sampler</text>
+
+  <!-- Runtime -> Models -->
+  <line x1="454" y1="394" x2="488" y2="394" stroke="#787268" stroke-width="1.3" marker-end="url(#arrow)" />
+
+  <!-- Models -->
+  <rect x="492" y="358" width="184" height="72" rx="11" fill="#ffffff" stroke="#ccc6b8" stroke-width="1.2" />
+  <text x="584" y="389" text-anchor="middle" class="sans node-title">Models</text>
+  <text x="584" y="409" text-anchor="middle" class="sans node-sub">Registry · Layers · Tiers</text>
+
+  <!-- Models -> Kernels -->
+  <line x1="676" y1="394" x2="710" y2="394" stroke="#787268" stroke-width="1.3" marker-end="url(#arrow)" />
+
+  <!-- Kernels (Dusty slate-blue tint) -->
+  <rect x="714" y="358" width="172" height="72" rx="11" fill="#e8eef2" stroke="#859eb0" stroke-width="1.25" />
+  <text x="800" y="389" text-anchor="middle" class="sans node-title">Kernels</text>
+  <text x="800" y="409" text-anchor="middle" class="sans node-sub" fill="#4c5f6e">Attention · Fused · 4-bit</text>
+
+  <!-- ==================== VERTICAL FFI BOUNDARY ==================== -->
+  <line x1="932" y1="322" x2="932" y2="452" stroke="#c8c1b3" stroke-width="1.2" stroke-dasharray="4 4" />
+  <rect x="866" y="294" width="132" height="22" rx="11" fill="#faf9f5" stroke="#dfd9cc" stroke-width="1" />
+  <text x="932" y="309" text-anchor="middle" class="mono" font-size="10" font-weight="600" fill="#a8563b">FFI · _ext.py</text>
+
+  <!-- Kernels -> C++ / Metal GPU (accent crossing) -->
+  <line x1="886" y1="394" x2="964" y2="394" stroke="#c96848" stroke-width="1.6" marker-end="url(#arrow-terra)" />
+
+  <!-- C++ / Metal GPU (Grounded warm charcoal) -->
+  <rect x="968" y="354" width="164" height="80" rx="12" fill="#262522" />
+  <text x="1050" y="384" text-anchor="middle" class="sans dark-title">C++ / Metal</text>
+  <text x="1050" y="403" text-anchor="middle" class="sans dark-sub">Apple Silicon GPU</text>
+  <text x="1050" y="420" text-anchor="middle" class="mono" font-size="10" fill="#a69f94">4-bit · FlashAttn</text>
+
+  <!-- ==================== CALM EDITORIAL FOOTER ==================== -->
+  <line x1="48" y1="472" x2="1132" y2="472" stroke="#eae5da" stroke-width="1" />
+  <text x="48" y="495" class="mono foot">AST-enforced downward layers: cli → harness → serving → runtime → models → kernels → extensions</text>
+  <text x="1132" y="495" text-anchor="end" class="mono foot">test_architecture_layers.py</text>
+</svg>
