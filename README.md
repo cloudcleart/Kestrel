@@ -1,7 +1,7 @@
-# tiny-llm
+<h1><img src="diagrams/kestrel-logo.svg" alt="Kestrel logo" width="38" height="38" align="absmiddle" />&nbsp;&nbsp;Kestrel</h1>
 
 A modular LLM inference, serving, and coding-agent engine for Apple Silicon,
-built on MLX arrays and custom C++/Metal kernels.
+built on MLX arrays and custom C++/Metal kernels (Python package: `tiny_llm`).
 
 > **Upstream attribution**: Forked from [skyzh/tiny-llm](https://github.com/skyzh/tiny-llm).
 > Building on the original course codebase, this fork refactors the project
@@ -36,7 +36,7 @@ built on MLX arrays and custom C++/Metal kernels.
 `src/tiny_llm` follows a strictly downward dependency graph, enforced by AST
 checks in [`tests/test_architecture_layers.py`](tests/test_architecture_layers.py):
 
-![tiny-llm architecture](diagrams/architecture.svg)
+![Kestrel architecture](diagrams/architecture.svg)
 
 | Layer | Path | Scope |
 |---|---|---|

@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-label="Kestrel logo">
+  <!-- Circular warm-paper emblem (transparent outside circle for GitHub light & dark mode) -->
+  <circle cx="128" cy="128" r="118" fill="#FAF9F5" stroke="#DFD9CC" stroke-width="2.5"/>
+
+  <!-- Subtle dashed horizon reference line -->
+  <line x1="71" y1="186" x2="185" y2="186" stroke="#E2DCD0" stroke-width="3" stroke-linecap="round" stroke-dasharray="6 6"/>
+
+  <!-- Leading terracotta wing blade -->
+  <path d="M 60 76 C 98 82, 137 90, 155 111 C 161 118, 162 127, 158 137 C 153 120, 134 110, 99 103 C 79 99, 66 89, 60 76 Z" fill="#CF785A"/>
+
+  <!-- Second charcoal wing blade -->
+  <path d="M 68 103 C 102 109, 135 116, 149 134 C 150 140, 148 147, 143 152 C 139 136, 123 128, 97 123 C 81 120, 73 112, 68 103 Z" fill="#1F1E1C"/>
+
+  <!-- Inner charcoal wing blade -->
+  <path d="M 83 128 C 108 132, 127 138, 135 149 C 129 144, 119 142, 104 141 C 93 140, 87 135, 83 128 Z" fill="#1F1E1C"/>
+
+  <!-- Sleek falcon body, hooked beak, and crisp V-notched rudder tail -->
+  <path d="M 165 110
+           C 173 100, 188 100, 196 109
+           C 200 112, 204 116, 205 123
+           C 201 119, 196 119, 192 122
+           C 184 128, 181 140, 171 152
+           C 160 166, 143 173, 123 173
+           L 85 196
+           L 95 176
+           L 69 173
+           L 113 148
+           C 123 143, 129 148, 132 157
+           C 146 154, 158 143, 162 128
+           C 164 121, 163 115, 165 110 Z" fill="#1F1E1C"/>
+
+  <!-- Crisp negative-space eye dot -->
+  <circle cx="183" cy="112" r="3" fill="#FAF9F5"/>
+</svg>
