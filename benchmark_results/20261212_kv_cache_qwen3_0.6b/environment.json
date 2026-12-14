@@ -1,0 +1,68 @@
+{
+  "timestamp_utc": "2026-12-12T15:45:43.839715+00:00",
+  "git": {
+    "commit_sha": "9fa4a512688f42f3efcbf660876437e6befcb72f",
+    "branch": "main",
+    "working_tree_dirty": true,
+    "dirty_files_count": 13
+  },
+  "host": {
+    "platform": "macOS-27.2.1-arm64-arm-64bit",
+    "os": "Darwin",
+    "macos_version": "27.2.1 (26B131)",
+    "machine": "arm64",
+    "cpu_model": "Apple M1",
+    "cpu_cores": "proc 8:0:4:4",
+    "gpu_model": "Apple M1",
+    "gpu_core_count": "7",
+    "physical_memory": "8 GB",
+    "physical_memory_bytes": 8589934592,
+    "physical_memory_gb": 8.0,
+    "mlx_device": {
+      "device_name": "Apple M1",
+      "max_recommended_working_set_size": 5726633984,
+      "memory_size": 8589934592,
+      "architecture": "applegpu_g13g",
+      "max_buffer_length": 4294967296,
+      "resource_limit": 499000
+    }
+  },
+  "software": {
+    "python_version": "3.12.10",
+    "python_executable": "/Users/qxw/Desktop/tiny-llm/.venv/bin/python",
+    "mlx_version": "0.32.0",
+    "mlx_lm_version": "0.31.3",
+    "numpy_version": "2.2.6"
+  },
+  "model": {
+    "model_id": "qwen3-0.6b",
+    "revision": null,
+    "quantization": {
+      "bits": null,
+      "group_size": null,
+      "mode": null
+    },
+    "config": {}
+  },
+  "datasets": {},
+  "benchmark_config": {
+    "suite": null,
+    "model": "qwen3-0.6b",
+    "engines": [
+      "kestrel-paged",
+      "mlx-lm"
+    ],
+    "categories": [
+      "kv-cache"
+    ],
+    "datasets": [
+      "synthetic"
+    ],
+    "warmup": 2,
+    "repeats": 3,
+    "seed": 42,
+    "device": "gpu",
+    "offline": true,
+    "cooldown_seconds": 0.0
+  }
+}

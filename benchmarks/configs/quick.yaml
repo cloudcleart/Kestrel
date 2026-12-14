@@ -1,0 +1,30 @@
+suite: quick
+description: Fast developer regression check comparing Kestrel Paged vs MLX-LM on Qwen3-0.6B.
+
+models:
+  - Qwen/Qwen3-0.6B-MLX-4bit
+
+engines:
+  - kestrel-paged
+  - mlx-lm
+
+categories:
+  - inference
+  - native-e2e
+  - correctness
+
+datasets:
+  - synthetic
+
+synthetic:
+  input_lengths: [128, 512, 2048]
+  output_lengths: [128]
+  batch_size: 1
+
+warmup: 1
+repeats: 3
+dataset_repeats: 1
+seed: 42
+device: gpu
+cooldown_seconds: 0.0
+correctness_decode_steps: 16

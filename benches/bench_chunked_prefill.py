@@ -39,7 +39,7 @@ def parse_args() -> argparse.Namespace:
         )
     )
     parser.add_argument("--model", default="qwen3-0.6b")
-    parser.add_argument("--solution", choices=("ref", "tiny_llm"), default="ref")
+    parser.add_argument("--solution", choices=("tiny_llm",), default="tiny_llm")
     parser.add_argument("--prefill-steps", type=int, nargs="+", default=[32, 128, 512])
     parser.add_argument("--num-seqs", type=int, default=8)
     parser.add_argument("--batch-size", type=int, default=4)

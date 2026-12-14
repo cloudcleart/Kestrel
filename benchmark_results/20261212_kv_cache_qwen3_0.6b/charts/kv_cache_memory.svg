@@ -1,0 +1,78 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="860" height="440" viewBox="0 0 860 440">
+  <rect x="0" y="0" width="860" height="440" fill="#E5E4DC"/>
+  <rect x="12" y="12" width="836" height="416" rx="12" fill="#FAFAF7" stroke="#DBD8CE" stroke-width="1"/>
+  <text x="40" y="50" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="18" font-weight="600" fill="#1F1E1C">KV Cache Allocated Memory vs Context Length</text>
+  <text x="40" y="72" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" fill="#69645C">Model-scaled allocated KV storage across all layers (BF16)</text>
+  <line x1="84" y1="88" x2="102" y2="88" stroke="#C96848" stroke-width="2.6" stroke-linecap="round"/>
+  <circle cx="93" cy="88" r="3.5" fill="#C96848"/>
+  <text x="108" y="92" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#1F1E1C">Kestrel Paged KV</text>
+  <line x1="228.8" y1="88" x2="246.8" y2="88" stroke="#5C8A6D" stroke-width="2.6" stroke-linecap="round"/>
+  <circle cx="237.8" cy="88" r="3.5" fill="#5C8A6D"/>
+  <text x="252.8" y="92" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#1F1E1C">Kestrel Dense KV</text>
+  <line x1="373.6" y1="88" x2="391.6" y2="88" stroke="#4A6F8A" stroke-width="2.6" stroke-linecap="round"/>
+  <circle cx="382.6" cy="88" r="3.5" fill="#4A6F8A"/>
+  <text x="397.6" y="92" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#1F1E1C">MLX-LM KVCache</text>
+  <line x1="84" y1="368.0" x2="824" y2="368.0" stroke="#E6E3DA" stroke-width="1"/>
+  <text x="74" y="372.0" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5" fill="#69645C">0</text>
+  <line x1="84" y1="281.3" x2="824" y2="281.3" stroke="#E6E3DA" stroke-width="1"/>
+  <text x="74" y="285.3" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5" fill="#69645C">500</text>
+  <line x1="84" y1="194.7" x2="824" y2="194.7" stroke="#E6E3DA" stroke-width="1"/>
+  <text x="74" y="198.7" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5" fill="#69645C">1,000</text>
+  <line x1="84" y1="108.0" x2="824" y2="108.0" stroke="#E6E3DA" stroke-width="1"/>
+  <text x="74" y="112.0" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5" fill="#69645C">1,500</text>
+  <line x1="84" y1="368" x2="824" y2="368" stroke="#C9C5BA" stroke-width="1.2"/>
+  <line x1="84" y1="108" x2="84" y2="368" stroke="#C9C5BA" stroke-width="1.2"/>
+  <line x1="84.0" y1="368" x2="84.0" y2="373" stroke="#C9C5BA" stroke-width="1"/>
+  <text x="84.0" y="388" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5" fill="#69645C">128</text>
+  <line x1="232.0" y1="368" x2="232.0" y2="373" stroke="#C9C5BA" stroke-width="1"/>
+  <text x="232.0" y="388" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5" fill="#69645C">256</text>
+  <line x1="380.0" y1="368" x2="380.0" y2="373" stroke="#C9C5BA" stroke-width="1"/>
+  <text x="380.0" y="388" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5" fill="#69645C">512</text>
+  <line x1="528.0" y1="368" x2="528.0" y2="373" stroke="#C9C5BA" stroke-width="1"/>
+  <text x="528.0" y="388" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5" fill="#69645C">1024</text>
+  <line x1="676.0" y1="368" x2="676.0" y2="373" stroke="#C9C5BA" stroke-width="1"/>
+  <text x="676.0" y="388" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5" fill="#69645C">2048</text>
+  <line x1="824.0" y1="368" x2="824.0" y2="373" stroke="#C9C5BA" stroke-width="1"/>
+  <text x="824.0" y="388" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5" fill="#69645C">4096</text>
+  <text x="454.0" y="418" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" fill="#69645C">Context Length (tokens)</text>
+  <text x="26" y="238.0" text-anchor="middle" transform="rotate(-90 26 238.0)" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" fill="#69645C">KV Allocated Memory (MB)</text>
+  <polyline fill="none" stroke="#C96848" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round" points="84.0,358.3 232.0,358.3 380.0,348.6 528.0,329.2 676.0,290.3 824.0,212.7"/>
+  <circle cx="84.0" cy="358.3" r="4.2" fill="#FAFAF7" stroke="#C96848" stroke-width="2.2"/>
+  <text x="84.0" y="349.3" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9.5" fill="#C96848">56</text>
+  <circle cx="232.0" cy="358.3" r="4.2" fill="#FAFAF7" stroke="#C96848" stroke-width="2.2"/>
+  <text x="232.0" y="349.3" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9.5" fill="#C96848">56</text>
+  <circle cx="380.0" cy="348.6" r="4.2" fill="#FAFAF7" stroke="#C96848" stroke-width="2.2"/>
+  <text x="380.0" y="339.6" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9.5" fill="#C96848">112</text>
+  <circle cx="528.0" cy="329.2" r="4.2" fill="#FAFAF7" stroke="#C96848" stroke-width="2.2"/>
+  <text x="528.0" y="320.2" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9.5" fill="#C96848">224</text>
+  <circle cx="676.0" cy="290.3" r="4.2" fill="#FAFAF7" stroke="#C96848" stroke-width="2.2"/>
+  <text x="676.0" y="281.3" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9.5" fill="#C96848">448</text>
+  <circle cx="824.0" cy="212.7" r="4.2" fill="#FAFAF7" stroke="#C96848" stroke-width="2.2"/>
+  <text x="824.0" y="203.7" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9.5" fill="#C96848">896</text>
+  <polyline fill="none" stroke="#5C8A6D" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round" points="84.0,365.2 232.0,362.8 380.0,358.0 528.0,348.2 676.0,328.8 824.0,290.0"/>
+  <circle cx="84.0" cy="365.2" r="4.2" fill="#FAFAF7" stroke="#5C8A6D" stroke-width="2.2"/>
+  <text x="84.0" y="380.2" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9.5" fill="#5C8A6D">16</text>
+  <circle cx="232.0" cy="362.8" r="4.2" fill="#FAFAF7" stroke="#5C8A6D" stroke-width="2.2"/>
+  <text x="232.0" y="377.8" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9.5" fill="#5C8A6D">30</text>
+  <circle cx="380.0" cy="358.0" r="4.2" fill="#FAFAF7" stroke="#5C8A6D" stroke-width="2.2"/>
+  <text x="380.0" y="373.0" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9.5" fill="#5C8A6D">58</text>
+  <circle cx="528.0" cy="348.2" r="4.2" fill="#FAFAF7" stroke="#5C8A6D" stroke-width="2.2"/>
+  <text x="528.0" y="339.2" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9.5" fill="#5C8A6D">114</text>
+  <circle cx="676.0" cy="328.8" r="4.2" fill="#FAFAF7" stroke="#5C8A6D" stroke-width="2.2"/>
+  <text x="676.0" y="319.8" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9.5" fill="#5C8A6D">226</text>
+  <circle cx="824.0" cy="290.0" r="4.2" fill="#FAFAF7" stroke="#5C8A6D" stroke-width="2.2"/>
+  <text x="824.0" y="281.0" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9.5" fill="#5C8A6D">450</text>
+  <polyline fill="none" stroke="#4A6F8A" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round" points="84.0,363.1 232.0,358.3 380.0,353.4 528.0,343.7 676.0,324.3 824.0,285.5"/>
+  <circle cx="84.0" cy="363.1" r="4.2" fill="#FAFAF7" stroke="#4A6F8A" stroke-width="2.2"/>
+  <text x="84.0" y="378.1" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9.5" fill="#4A6F8A">28</text>
+  <circle cx="232.0" cy="358.3" r="4.2" fill="#FAFAF7" stroke="#4A6F8A" stroke-width="2.2"/>
+  <text x="232.0" y="373.3" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9.5" fill="#4A6F8A">56</text>
+  <circle cx="380.0" cy="353.4" r="4.2" fill="#FAFAF7" stroke="#4A6F8A" stroke-width="2.2"/>
+  <text x="380.0" y="368.4" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9.5" fill="#4A6F8A">84</text>
+  <circle cx="528.0" cy="343.7" r="4.2" fill="#FAFAF7" stroke="#4A6F8A" stroke-width="2.2"/>
+  <text x="528.0" y="358.7" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9.5" fill="#4A6F8A">140</text>
+  <circle cx="676.0" cy="324.3" r="4.2" fill="#FAFAF7" stroke="#4A6F8A" stroke-width="2.2"/>
+  <text x="676.0" y="339.3" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9.5" fill="#4A6F8A">252</text>
+  <circle cx="824.0" cy="285.5" r="4.2" fill="#FAFAF7" stroke="#4A6F8A" stroke-width="2.2"/>
+  <text x="824.0" y="300.5" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9.5" fill="#4A6F8A">476</text>
+</svg>

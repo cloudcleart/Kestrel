@@ -1,0 +1,20 @@
+{
+  "suite": null,
+  "model": "qwen3-0.6b",
+  "engines": [
+    "kestrel-paged",
+    "mlx-lm"
+  ],
+  "categories": [
+    "kv-cache"
+  ],
+  "datasets": [
+    "synthetic"
+  ],
+  "warmup": 2,
+  "repeats": 3,
+  "seed": 42,
+  "device": "gpu",
+  "offline": true,
+  "cooldown_seconds": 0.0
+}

@@ -178,3 +178,6 @@ cython_debug/
 
 *.dylib
 *.metallib
+
+# Local benchmark dataset caches (never commit large datasets)
+.benchmark_cache/

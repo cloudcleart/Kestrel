@@ -49,6 +49,7 @@ bench-serving-progression.cmd = "python -m benches.bench_serving_progression"
 bench-chunked-prefill.cmd = "python -m benches.bench_chunked_prefill"
 bench-week3-attention.cmd = "python -m benches.bench_week3_attention"
 bench-long-context-attention.cmd = "python -m benches.bench_long_context_attention"
+benchmark = { cmd = "python -m benchmarks.main", env = { PYTHONPATH = "src:." } }
 batch-main = { cmd = "python -m tiny_llm.cli.batch", env = { PYTHONPATH = "src" } }
 serve = { cmd = "python -m tiny_llm.cli.serve", env = { PYTHONPATH = "src" } }
 agent = { cmd = "python -m tiny_llm.cli.agent", env = { PYTHONPATH = "src" } }

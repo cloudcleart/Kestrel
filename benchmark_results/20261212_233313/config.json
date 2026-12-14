@@ -1,0 +1,22 @@
+{
+  "suite": "quick",
+  "model": "Qwen/Qwen3-0.6B-MLX-4bit",
+  "engines": [
+    "kestrel-paged",
+    "mlx-lm"
+  ],
+  "categories": [
+    "inference",
+    "native-e2e",
+    "correctness"
+  ],
+  "datasets": [
+    "synthetic"
+  ],
+  "warmup": 1,
+  "repeats": 3,
+  "seed": 42,
+  "device": "gpu",
+  "offline": true,
+  "cooldown_seconds": 0.0
+}

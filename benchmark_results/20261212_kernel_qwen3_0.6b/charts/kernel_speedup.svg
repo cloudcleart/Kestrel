@@ -1,0 +1,87 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="932" viewBox="0 0 880 932">
+  <rect x="0" y="0" width="880" height="932" fill="#E5E4DC"/>
+  <rect x="12" y="12" width="856" height="908" rx="12" fill="#FAFAF7" stroke="#DBD8CE" stroke-width="1"/>
+  <text x="40" y="50" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="18" font-weight="600" fill="#1F1E1C">Kernel Speedup: Kestrel vs MLX Native (1.0x = Parity)</text>
+  <text x="40" y="72" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" fill="#69645C">MLX median μs / Kestrel median μs (&gt;1.0x = Kestrel faster · largest shape per op/phase)</text>
+  <line x1="250.0" y1="104" x2="250.0" y2="868" stroke="#E6E3DA" stroke-width="1"/>
+  <text x="250.0" y="886" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5" fill="#69645C">0x</text>
+  <line x1="386.5" y1="104" x2="386.5" y2="868" stroke="#E6E3DA" stroke-width="1"/>
+  <text x="386.5" y="886" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5" fill="#69645C">0.50x</text>
+  <line x1="523.0" y1="104" x2="523.0" y2="868" stroke="#E6E3DA" stroke-width="1"/>
+  <text x="523.0" y="886" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5" fill="#69645C">1.0x</text>
+  <line x1="659.5" y1="104" x2="659.5" y2="868" stroke="#E6E3DA" stroke-width="1"/>
+  <text x="659.5" y="886" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5" fill="#69645C">1.5x</text>
+  <line x1="796.0" y1="104" x2="796.0" y2="868" stroke="#E6E3DA" stroke-width="1"/>
+  <text x="796.0" y="886" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5" fill="#69645C">2.0x</text>
+  <line x1="250" y1="104" x2="250" y2="868" stroke="#C9C5BA" stroke-width="1.2"/>
+  <line x1="250" y1="868" x2="796" y2="868" stroke="#C9C5BA" stroke-width="1.2"/>
+  <text x="240" y="128" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#1F1E1C">GEMM (prefill)</text>
+  <rect x="250" y="114" width="273.9" height="20" rx="4" fill="#5C8A6D" fill-opacity="0.88"/>
+  <text x="531.9" y="128" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5" fill="#1F1E1C">1.00x</text>
+  <text x="240" y="162" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#1F1E1C">GEMV (decode)</text>
+  <rect x="250" y="148" width="301.6" height="20" rx="4" fill="#5C8A6D" fill-opacity="0.88"/>
+  <text x="559.6" y="162" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5" fill="#1F1E1C">1.10x</text>
+  <text x="240" y="196" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#1F1E1C">QuantLin (q_proj) (decode)</text>
+  <rect x="250" y="182" width="287.3" height="20" rx="4" fill="#5C8A6D" fill-opacity="0.88"/>
+  <text x="545.3" y="196" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5" fill="#1F1E1C">1.05x</text>
+  <text x="240" y="230" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#1F1E1C">QuantLin (q_proj) (prefill)</text>
+  <rect x="250" y="216" width="167.7" height="20" rx="4" fill="#C96848" fill-opacity="0.88"/>
+  <text x="425.7" y="230" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5" fill="#1F1E1C">0.61x</text>
+  <text x="240" y="264" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#1F1E1C">QuantLin (gate_proj) (decode)</text>
+  <rect x="250" y="250" width="284.0" height="20" rx="4" fill="#5C8A6D" fill-opacity="0.88"/>
+  <text x="542.0" y="264" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5" fill="#1F1E1C">1.04x</text>
+  <text x="240" y="298" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#1F1E1C">QuantLin (gate_proj) (prefill)</text>
+  <rect x="250" y="284" width="164.1" height="20" rx="4" fill="#C96848" fill-opacity="0.88"/>
+  <text x="422.1" y="298" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5" fill="#1F1E1C">0.60x</text>
+  <text x="240" y="332" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#1F1E1C">QuantLin (down_proj) (decode)</text>
+  <rect x="250" y="318" width="275.9" height="20" rx="4" fill="#5C8A6D" fill-opacity="0.88"/>
+  <text x="533.9" y="332" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5" fill="#1F1E1C">1.01x</text>
+  <text x="240" y="366" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#1F1E1C">QuantLin (down_proj) (prefill)</text>
+  <rect x="250" y="352" width="166.2" height="20" rx="4" fill="#C96848" fill-opacity="0.88"/>
+  <text x="424.2" y="366" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5" fill="#1F1E1C">0.61x</text>
+  <text x="240" y="400" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#1F1E1C">RMSNorm (decode)</text>
+  <rect x="250" y="386" width="285.7" height="20" rx="4" fill="#5C8A6D" fill-opacity="0.88"/>
+  <text x="543.7" y="400" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5" fill="#1F1E1C">1.05x</text>
+  <text x="240" y="434" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#1F1E1C">RMSNorm (prefill)</text>
+  <rect x="250" y="420" width="267.6" height="20" rx="4" fill="#C96848" fill-opacity="0.88"/>
+  <text x="525.6" y="434" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5" fill="#1F1E1C">0.98x</text>
+  <text x="240" y="468" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#1F1E1C">RoPE (decode)</text>
+  <rect x="250" y="454" width="260.5" height="20" rx="4" fill="#C96848" fill-opacity="0.88"/>
+  <text x="518.5" y="468" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5" fill="#1F1E1C">0.95x</text>
+  <text x="240" y="502" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#1F1E1C">RoPE (prefill)</text>
+  <rect x="250" y="488" width="249.9" height="20" rx="4" fill="#C96848" fill-opacity="0.88"/>
+  <text x="507.9" y="502" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5" fill="#1F1E1C">0.92x</text>
+  <text x="240" y="536" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#1F1E1C">Softmax (decode)</text>
+  <rect x="250" y="522" width="255.5" height="20" rx="4" fill="#C96848" fill-opacity="0.88"/>
+  <text x="513.5" y="536" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5" fill="#1F1E1C">0.94x</text>
+  <text x="240" y="570" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#1F1E1C">Softmax (prefill)</text>
+  <rect x="250" y="556" width="280.1" height="20" rx="4" fill="#5C8A6D" fill-opacity="0.88"/>
+  <text x="538.1" y="570" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5" fill="#1F1E1C">1.03x</text>
+  <text x="240" y="604" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#1F1E1C">Softmax (vocab)</text>
+  <rect x="250" y="590" width="268.9" height="20" rx="4" fill="#C96848" fill-opacity="0.88"/>
+  <text x="526.9" y="604" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5" fill="#1F1E1C">0.99x</text>
+  <text x="240" y="638" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#1F1E1C">SwiGLU (decode)</text>
+  <rect x="250" y="624" width="284.2" height="20" rx="4" fill="#5C8A6D" fill-opacity="0.88"/>
+  <text x="542.2" y="638" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5" fill="#1F1E1C">1.04x</text>
+  <text x="240" y="672" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#1F1E1C">SwiGLU (prefill)</text>
+  <rect x="250" y="658" width="426.4" height="20" rx="4" fill="#5C8A6D" fill-opacity="0.88"/>
+  <text x="684.4" y="672" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5" fill="#1F1E1C">1.56x</text>
+  <text x="240" y="706" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#1F1E1C">DecodeAttn (decode)</text>
+  <rect x="250" y="692" width="195.3" height="20" rx="4" fill="#C96848" fill-opacity="0.88"/>
+  <text x="453.3" y="706" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5" fill="#1F1E1C">0.72x</text>
+  <text x="240" y="740" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#1F1E1C">Paged Attention (decode)</text>
+  <rect x="250" y="726" width="186.8" height="20" rx="4" fill="#C96848" fill-opacity="0.88"/>
+  <text x="444.8" y="740" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5" fill="#1F1E1C">0.68x</text>
+  <text x="240" y="774" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#1F1E1C">FlashAttn MMA (prefill)</text>
+  <rect x="250" y="760" width="245.7" height="20" rx="4" fill="#C96848" fill-opacity="0.88"/>
+  <text x="503.7" y="774" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5" fill="#1F1E1C">0.90x</text>
+  <text x="240" y="808" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#1F1E1C">Sampling (Greedy) (decode)</text>
+  <rect x="250" y="794" width="275.6" height="20" rx="4" fill="#5C8A6D" fill-opacity="0.88"/>
+  <text x="533.6" y="808" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5" fill="#1F1E1C">1.01x</text>
+  <text x="240" y="842" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#1F1E1C">Sampling (Top-k/Top-p) (decode)</text>
+  <rect x="250" y="828" width="192.1" height="20" rx="4" fill="#C96848" fill-opacity="0.88"/>
+  <text x="450.1" y="842" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5" fill="#1F1E1C">0.70x</text>
+  <line x1="523.0" y1="96" x2="523.0" y2="868" stroke="#4A6F8A" stroke-width="1.6" stroke-dasharray="5,4"/>
+  <text x="523.0" y="90" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5" fill="#4A6F8A">1.0x MLX Parity</text>
+  <text x="523.0" y="912" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" fill="#69645C">Speedup Factor (×)</text>
+</svg>

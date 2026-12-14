@@ -1,0 +1,125 @@
+{
+  "timestamp_utc": "2026-12-12T15:33:18.833269+00:00",
+  "git": {
+    "commit_sha": "9fa4a512688f42f3efcbf660876437e6befcb72f",
+    "branch": "main",
+    "working_tree_dirty": true,
+    "dirty_files_count": 9
+  },
+  "host": {
+    "platform": "macOS-27.2.1-arm64-arm-64bit",
+    "os": "Darwin",
+    "macos_version": "27.2.1 (26B131)",
+    "machine": "arm64",
+    "cpu_model": "Apple M1",
+    "cpu_cores": "proc 8:0:4:4",
+    "gpu_model": "Apple M1",
+    "gpu_core_count": "7",
+    "physical_memory": "8 GB",
+    "physical_memory_bytes": 8589934592,
+    "physical_memory_gb": 8.0,
+    "mlx_device": {
+      "device_name": "Apple M1",
+      "max_recommended_working_set_size": 5726633984,
+      "memory_size": 8589934592,
+      "architecture": "applegpu_g13g",
+      "max_buffer_length": 4294967296,
+      "resource_limit": 499000
+    }
+  },
+  "software": {
+    "python_version": "3.12.10",
+    "python_executable": "/Users/qxw/Desktop/tiny-llm/.venv/bin/python",
+    "mlx_version": "0.32.0",
+    "mlx_lm_version": "0.31.3",
+    "numpy_version": "2.2.6"
+  },
+  "model": {
+    "model_id": "Qwen/Qwen3-0.6B-MLX-4bit",
+    "revision": "173234aa840d113125e9f2271100ddbaf16c9620",
+    "quantization": {
+      "bits": 4,
+      "group_size": 128,
+      "mode": "affine"
+    },
+    "config": {
+      "model_type": "qwen3",
+      "hidden_size": 1024,
+      "num_hidden_layers": 28,
+      "num_attention_heads": 16,
+      "num_key_value_heads": 8,
+      "head_dim": 128,
+      "intermediate_size": 3072,
+      "vocab_size": 151936,
+      "max_position_embeddings": 38912,
+      "rope_theta": 1000000,
+      "tie_word_embeddings": true,
+      "rms_norm_eps": 1e-06,
+      "quantization_bits": 4,
+      "quantization_group_size": 128
+    }
+  },
+  "datasets": {
+    "synthetic": {
+      "dataset_name": "synthetic",
+      "dataset_source": "synthetic",
+      "dataset_revision": null,
+      "seed": 42,
+      "num_samples": 3,
+      "tokenizer_id": "Qwen/Qwen3-0.6B-MLX-4bit",
+      "chat_template_sha256": null,
+      "preprocessing_config": {
+        "cases": [
+          {
+            "input_tokens": 128,
+            "output_tokens": 128,
+            "batch_size": 1
+          },
+          {
+            "input_tokens": 512,
+            "output_tokens": 128,
+            "batch_size": 1
+          },
+          {
+            "input_tokens": 2048,
+            "output_tokens": 128,
+            "batch_size": 1
+          }
+        ],
+        "vocab_size": 151936,
+        "seed": 42,
+        "excluded_count": 2,
+        "tokenizer_id": "Qwen/Qwen3-0.6B-MLX-4bit"
+      },
+      "sample_ids": [
+        "synthetic_in128_out128_b1",
+        "synthetic_in512_out128_b1",
+        "synthetic_in2048_out128_b1"
+      ],
+      "samples_sha256": "414f02cc02be7fc555d9896f292a5c4b238a8f586ba38dd094581eca4f63f9f2",
+      "created_at_utc": "2026-12-12T15:33:18.874247+00:00"
+    }
+  },
+  "benchmark_config": {
+    "suite": "quick",
+    "model": "Qwen/Qwen3-0.6B-MLX-4bit",
+    "engines": [
+      "kestrel-paged",
+      "mlx-lm"
+    ],
+    "categories": [
+      "inference",
+      "native-e2e",
+      "correctness"
+    ],
+    "datasets": [
+      "synthetic"
+    ],
+    "warmup": 1,
+    "repeats": 3,
+    "seed": 42,
+    "device": "gpu",
+    "offline": true,
+    "cooldown_seconds": 0.0
+  }
+}

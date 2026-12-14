@@ -163,7 +163,34 @@ pdm run test --week 2 --day 3 -- -k task_3
 Model-dependent tests skip automatically when the corresponding local weights
 are not downloaded.
 
-Available benchmark scripts in `pyproject.toml`:
+### Unified Benchmark Suite (Kestrel vs MLX-LM)
+
+Kestrel includes a modular on-device LLM benchmark suite under `benchmarks/`
+using **MLX-LM** as the sole external baseline, covering Controlled and Native
+E2E inference, Teacher-Forcing / Greedy correctness, Paged KV Cache boundary
+& context-growth analysis, standalone Metal kernel benchmarks, Anthropic-style
+SVG/PNG charts, and cross-commit regression detection. See
+[`docs/benchmarking.md`](docs/benchmarking.md) for the full methodology and
+metric definitions.
+
+```bash
+# Quick developer regression check (Qwen3-0.6B, Synthetic, Kestrel Paged vs MLX-LM)
+pdm run benchmark --suite quick --offline
+
+# Daily standard comparison / full milestone evaluation
+pdm run benchmark --suite standard
+pdm run benchmark --suite full
+
+# Targeted category benchmarks
+pdm run benchmark --category kernel --model qwen3-0.6b
+pdm run benchmark --category kv-cache --model qwen3-0.6b
+pdm run benchmark --category correctness --model qwen3-0.6b
+
+# Cross-commit performance regression check
+pdm run benchmark --compare <baseline/summary.json> <current/summary.json>
+```
+
+Legacy course progression benchmark scripts remain available in `pyproject.toml`:
 
 ```bash
 pdm run bench

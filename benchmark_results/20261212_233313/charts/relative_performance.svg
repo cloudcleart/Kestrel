@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="388" viewBox="0 0 880 388">
+  <rect x="0" y="0" width="880" height="388" fill="#E5E4DC"/>
+  <rect x="12" y="12" width="856" height="364" rx="12" fill="#FAFAF7" stroke="#DBD8CE" stroke-width="1"/>
+  <text x="40" y="50" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="18" font-weight="600" fill="#1F1E1C">Relative Throughput vs MLX-LM Baseline (100%)</text>
+  <text x="40" y="72" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" fill="#69645C">Qwen/Qwen3-0.6B-MLX-4bit · Kestrel / MLX-LM × 100% (higher is better)</text>
+  <line x1="250.0" y1="104" x2="250.0" y2="324" stroke="#E6E3DA" stroke-width="1"/>
+  <text x="250.0" y="342" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5" fill="#69645C">0%</text>
+  <line x1="432.0" y1="104" x2="432.0" y2="324" stroke="#E6E3DA" stroke-width="1"/>
+  <text x="432.0" y="342" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5" fill="#69645C">50%</text>
+  <line x1="614.0" y1="104" x2="614.0" y2="324" stroke="#E6E3DA" stroke-width="1"/>
+  <text x="614.0" y="342" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5" fill="#69645C">100%</text>
+  <line x1="796.0" y1="104" x2="796.0" y2="324" stroke="#E6E3DA" stroke-width="1"/>
+  <text x="796.0" y="342" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5" fill="#69645C">150%</text>
+  <line x1="250" y1="104" x2="250" y2="324" stroke="#C9C5BA" stroke-width="1.2"/>
+  <line x1="250" y1="324" x2="796" y2="324" stroke="#C9C5BA" stroke-width="1.2"/>
+  <text x="240" y="128" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#1F1E1C">Kestrel Paged (in=128) · Prefill</text>
+  <rect x="250" y="114" width="349.6" height="20" rx="4" fill="#C96848" fill-opacity="0.88"/>
+  <text x="607.6" y="128" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5" fill="#1F1E1C">96.03%</text>
+  <text x="240" y="162" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#1F1E1C">Kestrel Paged (in=128) · Decode</text>
+  <rect x="250" y="148" width="294.9" height="20" rx="4" fill="#C96848" fill-opacity="0.88"/>
+  <text x="552.9" y="162" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5" fill="#1F1E1C">81.01%</text>
+  <text x="240" y="196" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#1F1E1C">Kestrel Paged (in=512) · Prefill</text>
+  <rect x="250" y="182" width="352.8" height="20" rx="4" fill="#C96848" fill-opacity="0.88"/>
+  <text x="610.8" y="196" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5" fill="#1F1E1C">96.92%</text>
+  <text x="240" y="230" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#1F1E1C">Kestrel Paged (in=512) · Decode</text>
+  <rect x="250" y="216" width="268.1" height="20" rx="4" fill="#C96848" fill-opacity="0.88"/>
+  <text x="526.1" y="230" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5" fill="#1F1E1C">73.65%</text>
+  <text x="240" y="264" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#1F1E1C">Kestrel Paged (in=2048) · Prefill</text>
+  <rect x="250" y="250" width="346.0" height="20" rx="4" fill="#C96848" fill-opacity="0.88"/>
+  <text x="604.0" y="264" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5" fill="#1F1E1C">95.07%</text>
+  <text x="240" y="298" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#1F1E1C">Kestrel Paged (in=2048) · Decode</text>
+  <rect x="250" y="284" width="213.4" height="20" rx="4" fill="#C96848" fill-opacity="0.88"/>
+  <text x="471.4" y="298" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5" fill="#1F1E1C">58.63%</text>
+  <line x1="614.0" y1="96" x2="614.0" y2="324" stroke="#4A6F8A" stroke-width="1.6" stroke-dasharray="5,4"/>
+  <text x="614.0" y="90" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5" fill="#4A6F8A">100% MLX-LM Baseline</text>
+  <text x="523.0" y="368" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" fill="#69645C">Relative Throughput (% of MLX-LM)</text>
+</svg>

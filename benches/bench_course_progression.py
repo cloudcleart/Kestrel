@@ -28,13 +28,13 @@ class Throughput:
     output: float
 
 
-WEEK1_VARIANT = Variant("week1", "Week 1 readable", "ref", "week1")
+WEEK1_VARIANT = Variant("week1", "Week 1 readable", "tiny_llm", "week1")
 MLX_VARIANT = Variant("mlx", "MLX", "mlx", "week2")
 
 COURSE_VARIANTS = (
     WEEK1_VARIANT,
-    Variant("week2", "Week 2 decode", "ref", "week2"),
-    Variant("week3", "Week 3 paged FlashAttention", "ref", "week3"),
+    Variant("week2", "Week 2 decode", "tiny_llm", "week2"),
+    Variant("week3", "Week 3 paged FlashAttention", "tiny_llm", "week3"),
     MLX_VARIANT,
 )
 WEEK2_VARIANTS = (
@@ -42,56 +42,56 @@ WEEK2_VARIANTS = (
     Variant(
         "week2-kv-cache",
         "2.1 KV cache",
-        "ref",
+        "tiny_llm",
         "week2",
         ("--week2-checkpoint", "kv-cache"),
     ),
     Variant(
         "week2-quantized-matvec",
         "2.3 Quantized matvec",
-        "ref",
+        "tiny_llm",
         "week2",
         ("--week2-checkpoint", "quantized-matvec"),
     ),
     Variant(
         "week2-rmsnorm",
         "2.4 Fast RMSNorm",
-        "ref",
+        "tiny_llm",
         "week2",
         ("--week2-checkpoint", "rmsnorm"),
     ),
     Variant(
         "week2-rope",
         "2.4 + Fast RoPE",
-        "ref",
+        "tiny_llm",
         "week2",
         ("--week2-checkpoint", "rope"),
     ),
     Variant(
         "week2-swiglu",
         "2.4 + Fused SwiGLU",
-        "ref",
+        "tiny_llm",
         "week2",
         ("--week2-checkpoint", "swiglu"),
     ),
     Variant(
         "week2-decode-attention",
         "2.5 Decode attention",
-        "ref",
+        "tiny_llm",
         "week2",
         ("--week2-checkpoint", "decode-attention"),
     ),
     Variant(
         "week2-simd-matmul",
         "2.6 SIMD matrix prefill",
-        "ref",
+        "tiny_llm",
         "week2",
         ("--week2-checkpoint", "simd-matmul"),
     ),
     Variant(
         "week2-split-k",
         "2.7 Split-K prefill",
-        "ref",
+        "tiny_llm",
         "week2",
         ("--week2-checkpoint", "split-k"),
     ),
@@ -115,9 +115,9 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--model", default="qwen3-0.6b")
     parser.add_argument(
         "--solution",
-        choices=("ref", "tiny_llm"),
-        default="ref",
-        help="benchmark the reference or student course checkpoints",
+        choices=("tiny_llm",),
+        default="tiny_llm",
+        help="benchmark the Kestrel (tiny_llm) course checkpoints",
     )
     parser.add_argument(
         "--suite",
@@ -238,7 +238,7 @@ def run_variant(
         "-m",
         "benches.bench",
         "--solution",
-        args.solution if variant.solution == "ref" else variant.solution,
+        args.solution if variant.solution != "mlx" else variant.solution,
         "--loader",
         variant.loader,
         "--model",

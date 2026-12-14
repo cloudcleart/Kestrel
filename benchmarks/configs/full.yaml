@@ -1,0 +1,76 @@
+suite: full
+description: Complete milestone evaluation covering inference, native E2E, datasets, KV cache, kernels, and correctness.
+
+models:
+  - Qwen/Qwen3-0.6B-MLX-4bit
+  - Qwen/Qwen3-1.7B-MLX-4bit
+  - Qwen/Qwen3-4B-MLX-4bit
+
+engines:
+  - kestrel-paged
+  - kestrel-fused
+  - kestrel-paged-custom-linear
+  - kestrel-reference
+  - mlx-lm
+
+categories:
+  - inference
+  - native-e2e
+  - correctness
+  - kv-cache
+  - kernel
+
+datasets:
+  - synthetic
+  - sharegpt
+  - longbench
+
+synthetic:
+  cases:
+    - [128, 128, 1]
+    - [256, 128, 1]
+    - [512, 128, 1]
+    - [1024, 128, 1]
+    - [2048, 128, 1]
+    - [4096, 128, 1]
+    - [8192, 128, 1]
+    - [16384, 128, 1]
+    - [128, 512, 1]
+    - [128, 1024, 1]
+
+sharegpt:
+  num_samples: 100
+  max_new_tokens: 128
+  max_input_tokens: 8192
+  modes: [fixed, natural]
+  per_sample_repeats: 1
+  dataset_repeats: 1
+
+longbench:
+  num_samples: 50
+  max_new_tokens: 128
+  max_input_tokens: 16384
+  subsets: [multifieldqa_zh, multifieldqa_en, dureader, gov_report, lcc, repobench-p]
+  per_sample_repeats: 1
+  dataset_repeats: 1
+
+kv_cache:
+  page_size: 128
+  max_boundary_context: 2048
+  growth_contexts: [128, 256, 512, 1024, 2048, 4096]
+  decode_steps: 16
+  lifecycle_cycles: 10
+
+kernel:
+  warmup: 6
+  iterations: 20
+  seq_lengths: [128, 512, 1024]
+  batch_sizes: [1, 4]
+
+warmup: 2
+repeats: 10
+dataset_repeats: 1
+seed: 42
+device: gpu
+cooldown_seconds: 2.0
+correctness_decode_steps: 32

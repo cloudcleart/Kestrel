@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="860" height="440" viewBox="0 0 860 440">
+  <rect x="0" y="0" width="860" height="440" fill="#E5E4DC"/>
+  <rect x="12" y="12" width="836" height="416" rx="12" fill="#FAFAF7" stroke="#DBD8CE" stroke-width="1"/>
+  <text x="40" y="50" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="18" font-weight="600" fill="#1F1E1C">Time to First Token (TTFT) vs Input Length</text>
+  <text x="40" y="72" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" fill="#69645C">Qwen/Qwen3-0.6B-MLX-4bit · Output=128 tokens · Controlled median</text>
+  <line x1="84" y1="88" x2="102" y2="88" stroke="#C96848" stroke-width="2.6" stroke-linecap="round"/>
+  <circle cx="93" cy="88" r="3.5" fill="#C96848"/>
+  <text x="108" y="92" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#1F1E1C">Kestrel Paged</text>
+  <line x1="208.39999999999998" y1="88" x2="226.39999999999998" y2="88" stroke="#4A6F8A" stroke-width="2.6" stroke-linecap="round"/>
+  <circle cx="217.39999999999998" cy="88" r="3.5" fill="#4A6F8A"/>
+  <text x="232.39999999999998" y="92" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#1F1E1C">MLX-LM (Baseline)</text>
+  <line x1="84" y1="368.0" x2="824" y2="368.0" stroke="#E6E3DA" stroke-width="1"/>
+  <text x="74" y="372.0" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5" fill="#69645C">0</text>
+  <line x1="84" y1="303.0" x2="824" y2="303.0" stroke="#E6E3DA" stroke-width="1"/>
+  <text x="74" y="307.0" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5" fill="#69645C">1,000</text>
+  <line x1="84" y1="238.0" x2="824" y2="238.0" stroke="#E6E3DA" stroke-width="1"/>
+  <text x="74" y="242.0" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5" fill="#69645C">2,000</text>
+  <line x1="84" y1="173.0" x2="824" y2="173.0" stroke="#E6E3DA" stroke-width="1"/>
+  <text x="74" y="177.0" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5" fill="#69645C">3,000</text>
+  <line x1="84" y1="108.0" x2="824" y2="108.0" stroke="#E6E3DA" stroke-width="1"/>
+  <text x="74" y="112.0" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5" fill="#69645C">4,000</text>
+  <line x1="84" y1="368" x2="824" y2="368" stroke="#C9C5BA" stroke-width="1.2"/>
+  <line x1="84" y1="108" x2="84" y2="368" stroke="#C9C5BA" stroke-width="1.2"/>
+  <line x1="84.0" y1="368" x2="84.0" y2="373" stroke="#C9C5BA" stroke-width="1"/>
+  <text x="84.0" y="388" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5" fill="#69645C">128</text>
+  <line x1="454.0" y1="368" x2="454.0" y2="373" stroke="#C9C5BA" stroke-width="1"/>
+  <text x="454.0" y="388" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5" fill="#69645C">512</text>
+  <line x1="824.0" y1="368" x2="824.0" y2="373" stroke="#C9C5BA" stroke-width="1"/>
+  <text x="824.0" y="388" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5" fill="#69645C">2048</text>
+  <text x="454.0" y="418" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" fill="#69645C">Input Prompt Length (tokens)</text>
+  <text x="26" y="238.0" text-anchor="middle" transform="rotate(-90 26 238.0)" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" fill="#69645C">TTFT (ms, lower is better)</text>
+  <polyline fill="none" stroke="#C96848" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round" points="84.0,357.8 454.0,329.9 824.0,192.9"/>
+  <circle cx="84.0" cy="357.8" r="4.2" fill="#FAFAF7" stroke="#C96848" stroke-width="2.2"/>
+  <text x="84.0" y="348.8" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9.5" fill="#C96848">156</text>
+  <circle cx="454.0" cy="329.9" r="4.2" fill="#FAFAF7" stroke="#C96848" stroke-width="2.2"/>
+  <text x="454.0" y="320.9" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9.5" fill="#C96848">586</text>
+  <circle cx="824.0" cy="192.9" r="4.2" fill="#FAFAF7" stroke="#C96848" stroke-width="2.2"/>
+  <text x="824.0" y="183.9" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9.5" fill="#C96848">2,694</text>
+  <polyline fill="none" stroke="#4A6F8A" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round" points="84.0,358.2 454.0,331.1 824.0,201.5"/>
+  <circle cx="84.0" cy="358.2" r="4.2" fill="#FAFAF7" stroke="#4A6F8A" stroke-width="2.2"/>
+  <text x="84.0" y="349.2" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9.5" fill="#4A6F8A">150</text>
+  <circle cx="454.0" cy="331.1" r="4.2" fill="#FAFAF7" stroke="#4A6F8A" stroke-width="2.2"/>
+  <text x="454.0" y="322.1" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9.5" fill="#4A6F8A">568</text>
+  <circle cx="824.0" cy="201.5" r="4.2" fill="#FAFAF7" stroke="#4A6F8A" stroke-width="2.2"/>
+  <text x="824.0" y="192.5" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9.5" fill="#4A6F8A">2,561</text>
+</svg>

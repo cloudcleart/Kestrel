@@ -1,0 +1,42 @@
+suite: standard
+description: Daily performance comparison across available Kestrel tiers and MLX-LM.
+
+models:
+  - Qwen/Qwen3-0.6B-MLX-4bit
+  - Qwen/Qwen3-4B-MLX-4bit
+
+engines:
+  - kestrel-paged
+  - kestrel-fused
+  - kestrel-paged-custom-linear
+  - mlx-lm
+
+categories:
+  - inference
+  - native-e2e
+  - correctness
+
+datasets:
+  - synthetic
+  - sharegpt
+
+synthetic:
+  input_lengths: [128, 512, 2048, 4096, 8192]
+  output_lengths: [128]
+  batch_size: 1
+
+sharegpt:
+  num_samples: 100
+  max_new_tokens: 128
+  max_input_tokens: 8192
+  modes: [fixed, natural]
+  per_sample_repeats: 1
+  dataset_repeats: 1
+
+warmup: 2
+repeats: 10
+dataset_repeats: 1
+seed: 42
+device: gpu
+cooldown_seconds: 1.0
+correctness_decode_steps: 32
