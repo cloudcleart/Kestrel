@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from abc import abstractmethod
+from contextlib import closing
 from dataclasses import dataclass, field
 import gc
 import time
@@ -374,84 +375,56 @@ class _KestrelBaseAdapter(InferenceEngineAdapter):
         cache: Any | None = None,
         detokenize_output: bool = True,
     ) -> NativeGenerateResult:
-        """
-        Runs Kestrel's native single-request synchronous generation loop.
-
-        Mirrors ``tiny_llm.runtime.generate._greedy_step`` without stdout printing
-        so benchmark logging never pollutes forward latency.
-        """
+        """Consume the CLI's synchronous KV stream and time host-visible tokens."""
         import mlx.core as mx
+        from tiny_llm.runtime.generate import stream_tokens
 
         if self._model is None:
             raise RuntimeError("Model must be loaded before generate()")
         if max_new_tokens <= 0:
             raise ValueError("max_new_tokens must be positive")
 
-        owns_cache = cache is None
-        kv_cache = self.create_cache() if owns_cache else cache
         prompt_list = [int(t) for t in prompt_tokens]
-        prompt_arr = mx.array([prompt_list], dtype=mx.int32)
+        prompt_arr = mx.array(prompt_list, dtype=mx.int32)
         mx.eval(prompt_arr)
         mx.synchronize()
         reset_mlx_peak_memory()
 
         token_ids: list[int] = []
         token_timestamps_ns: list[int] = []
-        decode_forward_ns: list[int] = []
-        finish_reason = "length"
-        kv_stats: KvCacheStats | None = None
-
+        kv_cache = self.create_cache() if cache is None else cache
         try:
             with mx.stream(self._stream()):
                 req_start_ns = time.perf_counter_ns()
-                offset = 0
-
-                # Prefill (produces first output token)
-                p0 = time.perf_counter_ns()
-                logits = self._model(prompt_arr, offset, kv_cache, logits_to_keep=1)
-                token = mx.argmax(logits[:, -1, :], axis=-1).astype(mx.int32)
-                mx.eval(token)
+                predictions = stream_tokens(
+                    self._model,
+                    prompt_arr,
+                    max_tokens=max_new_tokens,
+                    eos_token_ids=set() if ignore_eos else self._eos_ids,
+                    cache=kv_cache,
+                )
+                with closing(predictions):
+                    for token_id in predictions:
+                        token_timestamps_ns.append(time.perf_counter_ns())
+                        token_ids.append(token_id)
+                generation_end_ns = time.perf_counter_ns()
                 mx.synchronize()
-                p1 = time.perf_counter_ns()
-
-                first_id = int(token.item())
-                offset += len(prompt_list)
-
-                if not ignore_eos and first_id in self._eos_ids:
-                    finish_reason = "stop"
-                else:
-                    token_ids.append(first_id)
-                    token_timestamps_ns.append(p1)
-
-                    for _ in range(max_new_tokens - 1):
-                        d0 = time.perf_counter_ns()
-                        logits = self._model(
-                            token.reshape(1, 1), offset, kv_cache, logits_to_keep=1
-                        )
-                        token = mx.argmax(logits[:, -1, :], axis=-1).astype(mx.int32)
-                        mx.eval(token)
-                        mx.synchronize()
-                        d1 = time.perf_counter_ns()
-                        next_id = int(token.item())
-                        offset += 1
-                        if not ignore_eos and next_id in self._eos_ids:
-                            finish_reason = "stop"
-                            break
-                        token_ids.append(next_id)
-                        token_timestamps_ns.append(d1)
-                        decode_forward_ns.append(d1 - d0)
-
                 detok_start = time.perf_counter_ns()
                 text = self.detokenize(token_ids) if detokenize_output and token_ids else ""
-                detok_end = time.perf_counter_ns()
-                req_end_ns = detok_end
+                req_end_ns = time.perf_counter_ns()
 
             kv_stats = self.get_kv_cache_stats(kv_cache)
             snap = self.get_memory_stats()
         finally:
-            if owns_cache:
+            if cache is None:
                 self.reset_cache(kv_cache, reset_pools=False)
+        cleanup_end_ns = time.perf_counter_ns()
 
+        finish_reason = "length" if len(token_ids) == max_new_tokens else "stop"
+        first_ns = token_timestamps_ns[0] if token_ids else generation_end_ns
+        decode_forward_ns = [
+            end - start for start, end in zip(token_timestamps_ns, token_timestamps_ns[1:])
+        ]
         inference_delta = (
             None
             if snap.peak_bytes is None or self._model_weight_bytes is None
@@ -474,11 +447,14 @@ class _KestrelBaseAdapter(InferenceEngineAdapter):
             output_tokens=len(token_ids),
             token_timestamps_ns=token_timestamps_ns,
             tokenize_ns=0,
-            prefill_forward_ns=p1 - p0,
+            prefill_forward_ns=first_ns - req_start_ns,
             prefill_sample_ns=0,
             decode_forward_ns=decode_forward_ns,
             decode_sample_ns=[0] * len(decode_forward_ns),
-            detokenize_ns=detok_end - detok_start,
+            detokenize_ns=req_end_ns - detok_start,
+            generation_end_ns=generation_end_ns,
+            device_drained_ns=detok_start,
+            cleanup_end_ns=cleanup_end_ns,
             model_load_ns=(
                 None
                 if self._load_time_ms is None

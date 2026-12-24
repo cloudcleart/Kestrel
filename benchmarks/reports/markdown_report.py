@@ -269,8 +269,12 @@ def render_markdown_report(
 
     # Correctness section
     corr = summary.get("correctness")
-    if corr and corr.get("engines"):
+    if corr:
         lines.append("## Correctness Verification (Reference: MLX-LM)")
+        lines.append("")
+        lines.append("**Overall: " + ("PASS" if corr["overall_passed"] else "FAIL") + "**")
+        for issue in corr.get("coverage_issues", []):
+            lines.append(f"- Incomplete coverage: {issue}")
         lines.append("")
         lines.append(
             "| Engine | Max Abs Error | Mean Abs Error | Cosine Sim | Top-1 Agreement | Top-5 Overlap | Greedy Free Agreement | Status |"
@@ -287,6 +291,67 @@ def render_markdown_report(
                 f"{_fmt((entry.get('mean_greedy_agreement') or 0) * 100, 1, '%')} | **{status}** |"
             )
         lines.append("")
+
+        for engine, entry in corr["engines"].items():
+            if not entry.get("samples"):
+                continue
+            lines.extend([
+                f"### {engine} by sample",
+                "",
+                "Prediction indices start at 0 (prefill). TF = teacher forcing.",
+                "",
+                "| Sample | Steps | Max abs | Mean abs | First TF mismatch | First greedy mismatch | Verdict |",
+                "|---|---:|---:|---:|---:|---:|---|",
+            ])
+            for case in entry["samples"]:
+                teacher = case["teacher_forcing"]
+                metric = teacher["combined_logits"]
+                tf = teacher.get("first_mismatch_index")
+                greedy = case["free_generation"]["first_mismatch_index"]
+                reasons = ", ".join(case["verdict"]["failures"]) or "PASS"
+                lines.append(
+                    f"| {case['sample_id']} | {case['decode_steps']} | "
+                    f"{metric['max_abs_error']:.5f} | {metric['mean_abs_error']:.5f} | "
+                    f"{tf if tf is not None else '—'} | {greedy if greedy is not None else '—'} | {reasons} |"
+                )
+            lines.append("")
+            for case in entry["samples"]:
+                diag = case.get("diagnostics")
+                if not diag:
+                    continue
+                trace = diag["prefill"]
+                qkv = max(max(layer["projection_max_abs"].values()) for layer in trace["layers"])
+                lines.extend([
+                    f"#### MLX substitutions for {case['sample_id']}",
+                    "",
+                    f"Prefill max abs by stage: embedding {trace['embedding']:.7f}, "
+                    f"same-input Q/K/V {qkv:.7f}, same-input head {trace['head']:.7f}. "
+                    f"KV suffix readback: {diag['kv_writes']} writes, max abs {diag['kv_max_abs']:.7f}.",
+                    "",
+                    "| Substitution | Max abs | Mean abs | Top-1 agreement |",
+                    "|---|---:|---:|---:|",
+                ])
+                for name, values in diag["substitutions"].items():
+                    lines.append(
+                        f"| {name} | {values['max_abs_error']:.5f} | "
+                        f"{values['mean_abs_error']:.5f} | {values['top1_agreement']:.1%} |"
+                    )
+                lines.append("")
+        if corr.get("reference_controls"):
+            lines.extend([
+                "### MLX reference controls (same token history)",
+                "",
+                "| Sample | Repeat max abs | FP32 SDPA max abs | FP32 SDPA mean abs |",
+                "|---|---:|---:|---:|",
+            ])
+            for sample_id, control in corr["reference_controls"].items():
+                repeat = control["mlx_repeat"]["combined_logits"]
+                fp32 = control["mlx_fp32_sdpa"]["combined_logits"]
+                lines.append(
+                    f"| {sample_id} | {repeat['max_abs_error']:.5f} | "
+                    f"{fp32['max_abs_error']:.5f} | {fp32['mean_abs_error']:.5f} |"
+                )
+            lines.append("")
 
     # Kernel Performance section
     kernel = summary.get("kernel")

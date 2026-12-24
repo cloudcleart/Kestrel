@@ -50,6 +50,9 @@ Every benchmark report explicitly discloses weight format, quantization, attenti
 # Quick developer regression check (Qwen3-0.6B, Synthetic 128/512/2048, Kestrel Paged vs MLX-LM)
 pdm run benchmark --suite quick --offline
 
+# Qwen3 correctness only, including page boundaries, MLX controls and ablations
+pdm run benchmark --suite b1 --offline --seed 42
+
 # Standard daily comparison (Qwen3-0.6B + Qwen3-4B, Synthetic + ShareGPT, all available tiers)
 pdm run benchmark --suite standard
 
@@ -104,6 +107,10 @@ Each run writes a self-contained directory under `benchmark_results/<YYYYMMDD_HH
 - `summary.json` / `summary.csv`: Aggregated medians, latency percentiles with tail-confidence tags, and memory stats.
 - `comparison.md`: Standardized Markdown report with Inference, Relative, Kernel, KV Cache, Memory, and Correctness tables.
 - `charts/`: Publication-grade SVG + PNG charts (`prefill_throughput`, `decode_throughput`, `ttft`, `tpot`, `peak_memory`, `kv_cache_memory`, `kernel_speedup`, `relative_performance`).
+
+## Numerical diagnostics
+
+The [B1 protocol](evolution/b1-correctness.md) includes per-prediction top-two logits, margins, forced histories, independent greedy sequences and strict per-sample verdicts. Prediction 0 is the prefill result. The B1 suite additionally runs MLX repeatability and FP32 attention controls, plus Qwen3 Paged substitutions at the lengths selected by `ablation_lengths`. These diagnostics run outside timed inference. A correctness failure or incomplete coverage returns status 2. Inspect `comparison.md` and `summary.json` before treating a run as a baseline.
 
 ## Running Benchmark Unit Tests (No GPU Required)
 

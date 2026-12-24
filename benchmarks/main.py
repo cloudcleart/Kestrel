@@ -46,7 +46,7 @@ VALID_CATEGORIES = ("inference", "native-e2e", "correctness", "kv-cache", "kerne
 
 def load_suite_config(suite_name: str) -> dict[str, Any]:
     """
-    Loads a named YAML benchmark suite configuration (``quick``, ``standard``, ``full``).
+    Loads a named YAML benchmark suite configuration (``quick``, ``standard``, ``full``, ``b1``).
 
     Args:
         suite_name: Suite name or path to a YAML config file.
@@ -106,9 +106,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--suite",
-        choices=("quick", "standard", "full"),
+        choices=("quick", "standard", "full", "b1"),
         default=None,
-        help="Run a predefined benchmark suite config (quick | standard | full).",
+        help="Run a predefined benchmark suite config (quick | standard | full | b1).",
     )
     parser.add_argument(
         "--config",
@@ -396,6 +396,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             except FileNotFoundError as exc:
                 notices.append(f"Skipped model {model_name}: {exc}")
                 print(f"[SKIP] {exc}", file=sys.stderr)
+                if "correctness" in categories:
+                    overall_exit_code = 2
                 continue
 
         env_meta = collect_environment_metadata(
@@ -410,6 +412,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 "datasets": datasets,
                 "warmup": warmup,
                 "repeats": repeats,
+                "dataset_repeats": args.dataset_repeats,
                 "seed": args.seed,
                 "device": args.device,
                 "offline": args.offline,
@@ -545,8 +548,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 mode="native_e2e",
                 device=args.device,
                 warmup=warmup,
-                repeats=min(repeats, 3),
-                dataset_repeats=1,
+                repeats=repeats,
+                dataset_repeats=args.dataset_repeats,
                 seed=args.seed,
                 ignore_eos=True,
                 offline=args.offline,
@@ -555,28 +558,57 @@ def main(argv: Sequence[str] | None = None) -> int:
                 detokenize=True,
             )
             e2e_res = run_inference_benchmark(
-                e2e_cfg, all_samples[:3], repo_root=REPO_ROOT
+                e2e_cfg, all_samples, repo_root=REPO_ROOT
             )
             raw_samples.extend(e2e_res["raw_records"])
             summary["inference_native_e2e"] = e2e_res["summary"]
 
         # Correctness Benchmark (strictly separated from perf runs)
-        if "correctness" in categories and all_samples:
-            kestrel_engines = [e for e in engines if e != "mlx-lm"]
-            if kestrel_engines:
-                corr_steps = int(suite_cfg.get("correctness_decode_steps", 16))
-                corr_samples = all_samples[:2]
+        if "correctness" in categories:
+            candidates = [e for e in engines if e != "mlx-lm"]
+            # Cover every requested synthetic shape. Bound public dataset diagnostics
+            # independently so synthetic samples cannot crowd them out.
+            selected = [s for s in all_samples if s.dataset == "synthetic"]
+            for dataset in ("sharegpt", "longbench"):
+                selected.extend([s for s in all_samples if s.dataset == dataset][:2])
+            missing = sorted(set(datasets) - {s.dataset for s in selected})
+            issues = list(notices)
+            if "synthetic" in datasets:
+                measured = {
+                    s.sample_id: len(s.prompt_token_ids)
+                    for s in selected if s.dataset == "synthetic"
+                }
+                for case in feasible:
+                    if measured.get(case.sample_id) != case.input_tokens:
+                        issues.append(f"Missing or incorrect input length for {case.sample_id}")
+            if missing:
+                issues.append(f"Missing datasets: {missing}")
+            if not candidates:
+                issues.append("No candidate engine selected")
+            if selected and candidates:
                 corr_res = run_correctness_benchmark(
                     model=model_name,
-                    candidate_engines=kestrel_engines,
-                    samples=corr_samples,
-                    decode_steps=corr_steps,
+                    candidate_engines=candidates,
+                    samples=selected,
+                    decode_steps=int(suite_cfg.get("correctness_decode_steps", 16)),
                     device=args.device,
                     offline=args.offline,
+                    reference_controls=bool(suite_cfg.get("reference_controls", False)),
+                    ablation_lengths=suite_cfg.get("ablation_lengths", []),
+                    physical_memory_bytes=phys_mem_bytes,
                 )
-                summary["correctness"] = corr_res
-                if not corr_res.get("overall_passed", True):
-                    overall_exit_code = 2
+            else:
+                corr_res = {"overall_passed": False, "engines": {}}
+            issues.extend(corr_res.get("coverage_issues", []))
+            corr_res["coverage_issues"] = issues
+            corr_res["selected_sample_ids"] = [s.sample_id for s in selected]
+            if issues:
+                corr_res["overall_passed"] = False
+                for issue in issues:
+                    print(f"[INCOMPLETE] {issue}", file=sys.stderr)
+            summary["correctness"] = corr_res
+            if not corr_res["overall_passed"]:
+                overall_exit_code = 2
 
         # KV Cache Benchmark
         if "kv-cache" in categories:
@@ -629,6 +661,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 "datasets": datasets,
                 "warmup": warmup,
                 "repeats": repeats,
+                "dataset_repeats": args.dataset_repeats,
                 "seed": args.seed,
                 "device": args.device,
                 "offline": args.offline,

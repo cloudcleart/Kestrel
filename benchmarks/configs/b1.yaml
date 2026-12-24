@@ -1,0 +1,13 @@
+suite: b1
+description: Qwen3 synchronous correctness checks with independent MLX attention controls.
+models: [Qwen/Qwen3-0.6B-MLX-4bit]
+engines: [kestrel-paged, mlx-lm]
+categories: [correctness]
+datasets: [synthetic]
+synthetic:
+  input_lengths: [127, 128, 129, 512, 1024, 2048, 4096]
+  output_lengths: [128]
+  batch_size: 1
+correctness_decode_steps: 16
+reference_controls: true
+ablation_lengths: [128, 2048]

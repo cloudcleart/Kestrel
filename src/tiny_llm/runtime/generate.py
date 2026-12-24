@@ -1,4 +1,5 @@
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Generator, Sequence
+from contextlib import closing
 from typing import Any, NamedTuple
 
 import mlx.core as mx
@@ -87,6 +88,65 @@ def simple_generate(
         pass
 
 
+def stream_tokens(
+    model: Qwen3FusedModel | Qwen3PagedModel,
+    prompt_tokens: mx.array,
+    *,
+    max_tokens: int | None = None,
+    eos_token_ids: set[int],
+    sampler: Callable[[mx.array], mx.array] | None = None,
+    cache: Sequence[Any] | None = None,
+) -> Generator[int, None, None]:
+    """Yield synchronous predictions from a single request, excluding EOS.
+
+    Args:
+        model: Offset-aware model with per-layer KV caches.
+        prompt_tokens: One-dimensional encoded prompt.
+        max_tokens: Optional positive output limit.
+        eos_token_ids: Stop tokens, or an empty set for fixed-length decoding.
+        sampler: Optional sampler receiving batched log probabilities.
+        cache: Empty caller-owned cache. Otherwise the iterator owns the cache
+            and releases it on exhaustion, failure or explicit close.
+
+    Yields:
+        One materialized token ID at a time.
+
+    Raises:
+        ValueError: If the prompt, output limit or sampler shape is invalid.
+    """
+    if prompt_tokens.ndim != 1 or not prompt_tokens.size:
+        raise ValueError("expected a nonempty one-dimensional prompt")
+    if max_tokens is not None and max_tokens <= 0:
+        raise ValueError("max_tokens must be positive")
+
+    tokens = prompt_tokens
+    offset = 0
+    emitted = 0
+    kv_cache = model.create_kv_cache() if cache is None else cache
+    try:
+        while max_tokens is None or emitted < max_tokens:
+            logits = model(tokens[None], offset, kv_cache, logits_to_keep=1)[:, -1, :]
+            offset += tokens.size
+            logprobs = logits - mx.logsumexp(logits, axis=-1, keepdims=True)
+            token = (
+                mx.argmax(logprobs, axis=-1) if sampler is None else sampler(logprobs)
+            )
+            if token.size != 1:
+                raise ValueError(
+                    "simple generation expects the sampler to return one token"
+                )
+            tokens = token.reshape(-1).astype(mx.int32)
+            mx.eval(tokens)
+            token_id = int(tokens.item())
+            if token_id in eos_token_ids:
+                return
+            emitted += 1
+            yield token_id
+    finally:
+        if cache is None:
+            _release_kv_cache(kv_cache)
+
+
 def simple_generate_with_kv_cache(
     model: Qwen3FusedModel,
     tokenizer: TokenizerWrapper,
@@ -106,18 +166,6 @@ def simple_generate_with_kv_cache(
         The generated text, excluding the input prompt.
     """
 
-    def _step(model, y, offset, kv_cache):
-        logits = model(y[None], offset, kv_cache, logits_to_keep=1)
-        logits = logits[:, -1, :]
-        logprobs = logits - mx.logsumexp(logits, axis=-1, keepdims=True)
-        token = mx.argmax(logprobs, axis=-1) if sampler is None else sampler(logprobs)
-        token = token.reshape(-1)
-        if token.size != 1:
-            raise ValueError(
-                "simple generation expects the sampler to return one token"
-            )
-        return token.astype(mx.int32), logprobs.squeeze(0)
-
     prompt_tokens = tokenizer.encode(prompt, add_special_tokens=False)
     if not prompt_tokens:
         raise ValueError("prompt must encode to at least one token")
@@ -130,31 +178,17 @@ def simple_generate_with_kv_cache(
         eos_token_ids = {tokenizer.eos_token_id}
     eos_token_ids = {int(token_id) for token_id in eos_token_ids}
 
-    kv_cache = model.create_kv_cache()
-    offset = 0
-    try:
-        while True:
-            # The first call prefills the whole prompt; later calls contain one token.
-            token, _ = _step(model, tokens, offset, kv_cache)
-            mx.eval(token)
-            token_id = int(token.item())
-
-            if token_id in eos_token_ids:
-                break
-
+    with closing(
+        stream_tokens(model, tokens, eos_token_ids=eos_token_ids, sampler=sampler)
+    ) as predictions:
+        for token_id in predictions:
             detokenizer.add_token(token_id)
             print(detokenizer.last_segment, end="", flush=True)
 
-            # The model cached every input token from this call.
-            offset += tokens.size
-            tokens = token
-
-        finalize = getattr(detokenizer, "finalize", None)
-        if callable(finalize):
-            finalize()
-        return detokenizer.text
-    finally:
-        _release_kv_cache(kv_cache)
+    finalize = getattr(detokenizer, "finalize", None)
+    if callable(finalize):
+        finalize()
+    return detokenizer.text
 
 
 def _greedy_step(model, tokens, offset, kv_cache):

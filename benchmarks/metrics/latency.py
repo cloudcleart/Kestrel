@@ -209,10 +209,14 @@ class RequestTimingTrace:
         tokenize_ns: Total tokenization duration in nanoseconds.
         prefill_forward_ns: Prefill model forward pass duration in nanoseconds.
         prefill_sample_ns: First-token sampling duration in nanoseconds.
-        decode_forward_ns: Per-decode-step model forward durations in nanoseconds.
+        decode_forward_ns: Forward durations, or host token intervals including
+            sampling when Native generation cannot separate these operations.
         decode_sample_ns: Per-decode-step sampling durations in nanoseconds.
         detokenize_ns: Total detokenization duration in nanoseconds.
         model_load_ns: Model loading & weight materialization time (if measured).
+        generation_end_ns: Optional time the token iterator finished.
+        device_drained_ns: Optional time after the end-of-stream device fence.
+        cleanup_end_ns: Optional time after memory sampling and cache cleanup.
     """
 
     request_start_ns: int
@@ -227,6 +231,9 @@ class RequestTimingTrace:
     decode_sample_ns: list[int] = field(default_factory=list)
     detokenize_ns: int = 0
     model_load_ns: int | None = None
+    generation_end_ns: int | None = None
+    device_drained_ns: int | None = None
+    cleanup_end_ns: int | None = None
 
     def to_dict(self) -> dict[str, Any]:
         """Serializes raw timing trace to a JSON-compatible dictionary."""

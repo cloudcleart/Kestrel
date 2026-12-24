@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import argparse
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass
 import json
 import os
 from pathlib import Path
@@ -17,12 +17,7 @@ from typing import Any, Sequence
 from benchmarks.adapters import create_adapter, normalize_engine_name
 from benchmarks.adapters.base import InferenceEngineAdapter
 from benchmarks.datasets.base import BenchmarkSample
-from benchmarks.metrics.correctness import (
-    CorrectnessThresholds,
-    compute_logits_comparison,
-    compute_sequence_agreement,
-    evaluate_correctness,
-)
+from benchmarks.runners.correctness import run_correctness_benchmark as run_correctness_benchmark
 from benchmarks.metrics.latency import (
     RequestTimingTrace,
     compute_latency_summary,
@@ -31,7 +26,7 @@ from benchmarks.metrics.memory import (
     MemoryReport,
     reset_mlx_peak_memory,
 )
-from benchmarks.metrics.throughput import InferenceMetrics, compute_request_metrics
+from benchmarks.metrics.throughput import compute_request_metrics
 
 
 @dataclass(frozen=True)
@@ -620,229 +615,6 @@ def run_inference_benchmark(
         "execution_order": execution_order,
         "summary": summary,
         "raw_records": raw_records,
-    }
-
-
-def run_correctness_benchmark(
-    *,
-    model: str,
-    candidate_engines: Sequence[str],
-    samples: Sequence[BenchmarkSample],
-    decode_steps: int = 32,
-    device: str = "gpu",
-    offline: bool = False,
-    thresholds: CorrectnessThresholds | None = None,
-) -> dict[str, Any]:
-    """
-    Runs separated numerical correctness tests comparing Kestrel engines vs MLX-LM.
-
-    Evaluates BOTH:
-    1. Teacher Forcing: feeds MLX-LM's exact reference tokens into each candidate
-       engine so logit error at step ``t`` is never corrupted by earlier divergence.
-    2. Free Generation: independent greedy decoding from identical prompt tokens.
-
-    Args:
-        model: Model alias, HF ID, or local path.
-        candidate_engines: Kestrel engine identifiers to validate against MLX-LM.
-        samples: Pre-tokenized prompts to test.
-        decode_steps: Number of decode steps per prompt (capped by sample.max_new_tokens).
-        device: Execution device.
-        offline: Disallow network downloads.
-        thresholds: Pass/fail numerical thresholds.
-
-    Returns:
-        Structured correctness report dictionary.
-    """
-    import numpy as np
-
-    cfg = thresholds or CorrectnessThresholds()
-    ref_adapter = create_adapter("mlx-lm")
-    ref_outputs: dict[str, dict[str, Any]] = {}
-    try:
-        ref_adapter.load_model(model, device=device, offline=offline)
-        for sample in samples:
-            steps = min(decode_steps, sample.max_new_tokens)
-            cache = ref_adapter.create_cache()
-            try:
-                p_out = ref_adapter.prefill(
-                    sample.prompt_token_ids,
-                    cache,
-                    logits_to_keep=1,
-                    return_logits=True,
-                )
-                ref_prompt_logits = np.asarray(
-                    p_out.logits.astype(__import__("mlx.core").core.float32),
-                    dtype=np.float32,
-                )
-                ref_tokens = [p_out.token_id]
-                ref_decode_logits: list[np.ndarray] = []
-                cur = p_out.token_id
-                offset = len(sample.prompt_token_ids)
-                for _ in range(max(0, steps - 1)):
-                    d_out = ref_adapter.decode(cur, offset, cache, return_logits=True)
-                    ref_decode_logits.append(
-                        np.asarray(
-                            d_out.logits.astype(__import__("mlx.core").core.float32),
-                            dtype=np.float32,
-                        )
-                    )
-                    ref_tokens.append(d_out.token_id)
-                    cur = d_out.token_id
-                    offset += 1
-                ref_outputs[sample.sample_id] = {
-                    "prompt_logits": ref_prompt_logits,
-                    "decode_logits": ref_decode_logits,
-                    "tokens": ref_tokens,
-                }
-            finally:
-                ref_adapter.reset_cache(cache, reset_pools=True)
-    finally:
-        ref_adapter.cleanup()
-
-    results_by_engine: dict[str, Any] = {}
-    overall_passed = True
-
-    for eng_name in candidate_engines:
-        canonical = normalize_engine_name(eng_name)
-        if canonical == "mlx-lm":
-            continue
-        cand_adapter = create_adapter(canonical)
-        per_sample: list[dict[str, Any]] = []
-        all_ref_rows: list[np.ndarray] = []
-        all_cand_rows: list[np.ndarray] = []
-        free_agreements: list[float] = []
-
-        try:
-            cand_adapter.load_model(model, device=device, offline=offline)
-            for sample in samples:
-                ref = ref_outputs[sample.sample_id]
-                ref_tokens = ref["tokens"]
-                steps = len(ref_tokens)
-
-                # 1. Teacher Forcing (feed MLX-LM reference tokens)
-                tf_cache = cand_adapter.create_cache()
-                try:
-                    p_out = cand_adapter.prefill(
-                        sample.prompt_token_ids,
-                        tf_cache,
-                        logits_to_keep=1,
-                        return_logits=True,
-                    )
-                    cand_prompt_logits = np.asarray(
-                        p_out.logits.astype(__import__("mlx.core").core.float32),
-                        dtype=np.float32,
-                    )
-                    prompt_cmp = compute_logits_comparison(
-                        ref["prompt_logits"], cand_prompt_logits
-                    )
-                    all_ref_rows.append(ref["prompt_logits"])
-                    all_cand_rows.append(cand_prompt_logits)
-
-                    cand_decode_logits: list[np.ndarray] = []
-                    per_step_max_err: list[float] = []
-                    per_step_top1: list[bool] = []
-                    offset = len(sample.prompt_token_ids)
-                    for step_idx in range(max(0, steps - 1)):
-                        forced_input = ref_tokens[step_idx]
-                        d_out = cand_adapter.decode(
-                            forced_input, offset, tf_cache, return_logits=True
-                        )
-                        cand_row = np.asarray(
-                            d_out.logits.astype(__import__("mlx.core").core.float32),
-                            dtype=np.float32,
-                        )
-                        ref_row = ref["decode_logits"][step_idx]
-                        step_cmp = compute_logits_comparison(ref_row, cand_row)
-                        cand_decode_logits.append(cand_row)
-                        per_step_max_err.append(step_cmp.max_abs_error)
-                        per_step_top1.append(step_cmp.top1_agreement == 1.0)
-                        all_ref_rows.append(ref_row)
-                        all_cand_rows.append(cand_row)
-                        offset += 1
-
-                    if cand_decode_logits:
-                        decode_cmp = compute_logits_comparison(
-                            np.stack(ref["decode_logits"], axis=0),
-                            np.stack(cand_decode_logits, axis=0),
-                        )
-                    else:
-                        decode_cmp = prompt_cmp
-                finally:
-                    cand_adapter.reset_cache(tf_cache, reset_pools=True)
-
-                # 2. Free Generation (greedy)
-                fg_cache = cand_adapter.create_cache()
-                try:
-                    p_fg = cand_adapter.prefill(
-                        sample.prompt_token_ids,
-                        fg_cache,
-                        logits_to_keep=1,
-                        return_logits=False,
-                    )
-                    cand_free_tokens = [p_fg.token_id]
-                    cur = p_fg.token_id
-                    offset = len(sample.prompt_token_ids)
-                    for _ in range(max(0, steps - 1)):
-                        d_fg = cand_adapter.decode(
-                            cur, offset, fg_cache, return_logits=False
-                        )
-                        cand_free_tokens.append(d_fg.token_id)
-                        cur = d_fg.token_id
-                        offset += 1
-                finally:
-                    cand_adapter.reset_cache(fg_cache, reset_pools=True)
-
-                free_cmp = compute_sequence_agreement(ref_tokens, cand_free_tokens)
-                free_agreements.append(free_cmp.agreement_rate)
-
-                combined_cmp = compute_logits_comparison(
-                    np.stack([ref["prompt_logits"], *ref["decode_logits"]], axis=0),
-                    np.stack([cand_prompt_logits, *cand_decode_logits], axis=0),
-                )
-                verdict = evaluate_correctness(combined_cmp, free_cmp, cfg)
-                if not verdict["passed"]:
-                    overall_passed = False
-
-                per_sample.append(
-                    {
-                        "sample_id": sample.sample_id,
-                        "input_tokens": len(sample.prompt_token_ids),
-                        "decode_steps": steps,
-                        "teacher_forcing": {
-                            "prompt_logits": prompt_cmp.to_dict(),
-                            "decode_steps_logits": decode_cmp.to_dict(),
-                            "combined_logits": combined_cmp.to_dict(),
-                            "per_step_max_abs_error": per_step_max_err,
-                            "per_step_top1_match": per_step_top1,
-                        },
-                        "free_generation": free_cmp.to_dict(),
-                        "verdict": verdict,
-                    }
-                )
-
-            agg_logits = compute_logits_comparison(
-                np.stack(all_ref_rows, axis=0),
-                np.stack(all_cand_rows, axis=0),
-            )
-            mean_free = float(statistics.fmean(free_agreements)) if free_agreements else 1.0
-            results_by_engine[canonical] = {
-                "engine": canonical,
-                "metadata": cand_adapter.metadata.to_dict(),
-                "aggregate_logits": agg_logits.to_dict(),
-                "mean_greedy_agreement": mean_free,
-                "passed": all(item["verdict"]["passed"] for item in per_sample),
-                "samples": per_sample,
-            }
-        finally:
-            cand_adapter.cleanup()
-
-    return {
-        "reference_engine": "mlx-lm",
-        "model": model,
-        "decode_steps": decode_steps,
-        "thresholds": asdict(cfg),
-        "overall_passed": overall_passed,
-        "engines": results_by_engine,
     }
 
 

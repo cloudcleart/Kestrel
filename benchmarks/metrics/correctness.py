@@ -163,6 +163,8 @@ def compute_logits_comparison(
     if ref.size == 0:
         raise ValueError("Logits arrays must not be empty")
 
+    if not np.isfinite(ref).all() or not np.isfinite(cand).all():
+        raise ValueError("Correctness requires finite logits")
     if ref.ndim == 1:
         ref_2d = ref[None, :]
         cand_2d = cand[None, :]
