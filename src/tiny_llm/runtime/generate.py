@@ -10,6 +10,7 @@ from ..models.qwen3 import (
     Qwen3PagedModel,
     Qwen3ReferenceModel,
 )
+from .sampler import greedy
 
 
 def _release_kv_cache(kv_cache: Sequence[Any] | None) -> None:
@@ -96,8 +97,9 @@ def stream_tokens(
     eos_token_ids: set[int],
     sampler: Callable[[mx.array], mx.array] | None = None,
     cache: Sequence[Any] | None = None,
+    prefetch: bool = False,
 ) -> Generator[int, None, None]:
-    """Yield synchronous predictions from a single request, excluding EOS.
+    """Yield predictions from a single request, excluding EOS.
 
     Args:
         model: Offset-aware model with per-layer KV caches.
@@ -105,8 +107,10 @@ def stream_tokens(
         max_tokens: Optional positive output limit.
         eos_token_ids: Stop tokens, or an empty set for fixed-length decoding.
         sampler: Optional sampler receiving batched log probabilities.
-        cache: Empty caller-owned cache. Otherwise the iterator owns the cache
-            and releases it on exhaustion, failure or explicit close.
+        cache: Empty caller-owned cache, exclusively borrowed until exhaustion
+            or close. Otherwise the iterator owns and releases the cache.
+        prefetch: Allow one pending greedy prediction. Custom samplers run
+            synchronously so unused predictions never consume random state.
 
     Yields:
         One materialized token ID at a time.
@@ -119,48 +123,93 @@ def stream_tokens(
     if max_tokens is not None and max_tokens <= 0:
         raise ValueError("max_tokens must be positive")
 
-    tokens = prompt_tokens
-    offset = 0
-    emitted = 0
     kv_cache = model.create_kv_cache() if cache is None else cache
-    try:
-        while max_tokens is None or emitted < max_tokens:
-            logits = model(tokens[None], offset, kv_cache, logits_to_keep=1)[:, -1, :]
-            offset += tokens.size
-            logprobs = logits - mx.logsumexp(logits, axis=-1, keepdims=True)
-            token = (
-                mx.argmax(logprobs, axis=-1) if sampler is None else sampler(logprobs)
+    is_greedy = sampler is None or sampler is greedy
+
+    def predict(tokens: mx.array, offset: int) -> mx.array:
+        """Append inputs to the KV cache and return one device token."""
+        logits = model(tokens[None], offset, kv_cache, logits_to_keep=1)[:, -1, :]
+        if is_greedy:
+            return greedy(logits)
+        logprobs = logits - mx.logsumexp(logits, axis=-1, keepdims=True)
+        token = sampler(logprobs)
+        if token.size != 1:
+            raise ValueError(
+                "simple generation expects the sampler to return one token"
             )
-            if token.size != 1:
-                raise ValueError(
-                    "simple generation expects the sampler to return one token"
-                )
-            tokens = token.reshape(-1).astype(mx.int32)
-            mx.eval(tokens)
-            token_id = int(tokens.item())
+        return token.reshape(-1).astype(mx.int32)
+
+    # Borrowed caches must be able to discard an unconsumed suffix on close.
+    ahead = (
+        prefetch
+        and is_greedy
+        and (
+            cache is None
+            or all(
+                isinstance(getattr(layer, "offset", None), int)
+                and callable(getattr(layer, "rewind", None))
+                for layer in kv_cache
+            )
+        )
+    )
+    committed = 0
+    offset = prompt_tokens.size
+    pending = None
+    stream = mx.default_stream(mx.default_device()) if ahead else None
+    try:
+        current = predict(prompt_tokens, 0)
+        if ahead:
+            mx.async_eval(current)
+        emitted = 0
+        while True:
+            last = max_tokens is not None and emitted + 1 == max_tokens
+            if ahead and not last:
+                # The caller may resume or close from another stream context.
+                stream = mx.default_stream(mx.default_device())
+                pending = predict(current, offset)
+                mx.async_eval(pending)
+
+            token_id = int(current.item())
+            committed = offset
             if token_id in eos_token_ids:
                 return
             emitted += 1
             yield token_id
+            if last:
+                return
+            current = pending if ahead else predict(current, offset)
+            pending = None
+            offset += 1
     finally:
+        # The page update kernel aliases storage. Drain abandoned work before
+        # releasing or rewinding any page, including partially built steps.
+        if ahead and (pending is not None or committed != offset):
+            mx.synchronize(stream)
         if cache is None:
             _release_kv_cache(kv_cache)
+        elif ahead:
+            for layer in kv_cache:
+                if layer.offset > committed:
+                    layer.rewind(layer.offset - committed)
 
 
 def simple_generate_with_kv_cache(
-    model: Qwen3FusedModel,
+    model: Qwen3FusedModel | Qwen3PagedModel,
     tokenizer: TokenizerWrapper,
     prompt: str,
     sampler: Callable[[mx.array], mx.array] | None = None,
+    *,
+    prefetch: bool = False,
 ) -> str:
     """
     Generate text while reusing one request-scoped KV cache.
 
     Args:
-        model: Week 2 Qwen3 model that accepts an offset and layer caches.
+        model: Qwen3 model that accepts an offset and layer caches.
         tokenizer: Tokenizer and incremental detokenizer used for generation.
         prompt: Input text to prefill into the KV cache.
         sampler: Optional token sampler. None uses greedy decoding.
+        prefetch: Submit one extra greedy step before reading the current token.
 
     Returns:
         The generated text, excluding the input prompt.
@@ -179,7 +228,13 @@ def simple_generate_with_kv_cache(
     eos_token_ids = {int(token_id) for token_id in eos_token_ids}
 
     with closing(
-        stream_tokens(model, tokens, eos_token_ids=eos_token_ids, sampler=sampler)
+        stream_tokens(
+            model,
+            tokens,
+            eos_token_ids=eos_token_ids,
+            sampler=sampler,
+            prefetch=prefetch,
+        )
     ) as predictions:
         for token_id in predictions:
             detokenizer.add_token(token_id)

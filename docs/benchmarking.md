@@ -110,7 +110,7 @@ Each run writes a self-contained directory under `benchmark_results/<YYYYMMDD_HH
 
 ## Numerical diagnostics
 
-The [B1 protocol](evolution/b1-correctness.md) includes per-prediction top-two logits, margins, forced histories, independent greedy sequences and strict per-sample verdicts. Prediction 0 is the prefill result. The B1 suite additionally runs MLX repeatability and FP32 attention controls, plus Qwen3 Paged substitutions at the lengths selected by `ablation_lengths`. These diagnostics run outside timed inference. A correctness failure or incomplete coverage returns status 2. Inspect `comparison.md` and `summary.json` before treating a run as a baseline.
+The [inference numerical regression protocol](evolution/inference-numerical-regression.md) includes per-prediction top-two logits, margins, forced histories, independent greedy sequences and strict per-sample verdicts. Prediction 0 is the prefill result. The `b1` regression suite additionally runs MLX repeatability and FP32 attention controls, plus Qwen3 Paged substitutions at the lengths selected by `ablation_lengths`. These diagnostics run outside timed inference. A correctness failure or incomplete coverage returns status 2. Inspect `comparison.md` and `summary.json` before treating a run as a baseline.
 
 ## Running Benchmark Unit Tests (No GPU Required)
 

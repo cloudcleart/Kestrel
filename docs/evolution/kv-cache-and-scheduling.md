@@ -1,10 +1,10 @@
-# M2 Rust 控制面与 KV 生命周期
+# Rust KV 缓存管理与请求调度
 
-前置为 [M1](m1-metal-attention.md) 的归因结果与已验收版本。按页分配、前缀共享、调度三次独立切换。每次只替换一项职责，先在相同策略下比较 Python 与 Rust，再测算法变化。下面的 Rust 接口、crate 和新增 PDM 脚本均为拟议设计。
+前置为 [Metal 长上下文分页注意力优化](metal-paged-attention.md) 的归因结果与已验收版本。按页分配、前缀共享、调度三次独立切换。每次只替换一项职责，先在相同策略下比较 Python 与 Rust，再测算法变化。下面的 Rust 接口、crate 和新增 PDM 脚本均为拟议设计。
 
 <a id="allocator"></a>
 
-## M2.1 页分配器与全层提交
+## KV 页分配与跨层提交
 
 根目录建立 Cargo workspace，先加入 `src/control_plane/`（`kestrel-core`）。纯 Rust 核心独立可测，`python` feature 启用 PyO3，模块名 `_kestrel_core`。由 `runtime/_control_plane.py` 独占加载，扩展架构测试覆盖该边界。
 
@@ -31,11 +31,11 @@ total_pages = active_pages + pending_pages + cached_pages + free_pages
 
 **验收**：用随机分配、重复释放、页号复用、并发请求与第 N 层失败验证守恒。运行 `cargo test -p kestrel-core`、`pdm run build-control-plane`、`pdm run pytest tests/test_architecture_layers.py tests/runtime`，再执行 `pdm run benchmark --category kv-cache --model qwen3-0.6b`。基准须标明实际使用的策略，同步适配原有单层统计，另做全模型验证。
 
-静态池要求运行时扩容拷贝为零。动态池探索目标为 S=2048/4096 时未使用比例 `1 - used_bytes / allocated_bytes` 低于 15%。历史约 50% 来自包含追加步骤的增长测试，比较时固定追加长度、实际有效 token 数与池初态。同时报告拷贝、峰值内存、吞吐和 ITL，单独检查 M1 已定位的扩容尖峰。
+静态池要求运行时扩容拷贝为零。动态池探索目标为 S=2048/4096 时未使用比例 `1 - used_bytes / allocated_bytes` 低于 15%。历史约 50% 来自包含追加步骤的增长测试，比较时固定追加长度、实际有效 token 数与池初态。同时报告拷贝、峰值内存、吞吐和 ITL，单独检查 分页注意力分析中已定位的扩容尖峰。
 
 <a id="prefix"></a>
 
-## M2.2 不可变 Prefix Cache
+## 共享前缀缓存的不可变性
 
 先用真实 Agent 多轮会话测量相邻轮次的共同 token 前缀、可共享整页数和冷启动 TTFT。模板改写历史消息会影响命中率。若收益不足，保留关闭选项，模板调整需独立验证语义。
 
@@ -48,13 +48,13 @@ total_pages = active_pages + pending_pages + cached_pages + free_pages
 
 <a id="scheduler"></a>
 
-## M2.3 RustScheduler 与异步取消
+## 批调度与异步取消
 
 - `submit` 校验请求身份、输入长度和采样参数。保留原有 `max_seq_len`、`max_tokens` 和 EOS 行为，明确 prompt 恰好达到上限时的处理，任何阶段不得越界预留或写入。
-- `schedule_next` 返回带 `step_id`、请求代次、槽位版本、分块预填充范围、解码 token、offset、扁平页表和有效长度的 `StepPlan`。允许 M0 提前一步时，显式关联前驱，未确认结果留在私有状态。
-- `commit_step` 校验步骤、请求和槽位身份，按序提交有效行并产生事件。`abort_step` 撤销失效部分，保留同批其他请求。M3 前由原服务负责字符串 Stop，切换后交给网关。
+- `schedule_next` 返回带 `step_id`、请求代次、槽位版本、分块预填充范围、解码 token、offset、扁平页表和有效长度的 `StepPlan`。启用一步预提交时，显式关联前驱，未确认结果留在私有状态。
+- `commit_step` 校验步骤、请求和槽位身份，按序提交有效行并产生事件。`abort_step` 撤销失效部分，保留同批其他请求。网关拆分前由原服务负责字符串 Stop，拆分后交给网关。
 - `cancel` 覆盖排队、预填充和解码。取消后不再分配新工作、输出 token 或发布新前缀。丢弃迟到结果，待设备完成再解除在途保护。重复取消与自然完成竞态只能产生一次终态。
 
-**验收**：用独立测试控制设备完成次序，模拟 A 取消、B 申请页、A 迟到完成，确认没有提前复用或串行输出错位。再测预填充与解码混批、部分失败、EOS、两种长度限制、Stop、断连和全局容量不足。运行 `cargo test -p kestrel-core`、`pdm run pytest tests/serving tests/integration` 与 B1。全部请求结束且 GPU 排空后 `active_pages = pending_pages = 0`，允许保留缓存页。
+**验收**：用独立测试控制设备完成次序，模拟 A 取消、B 申请页、A 迟到完成，确认没有提前复用或串行输出错位。再测预填充与解码混批、部分失败、EOS、两种长度限制、Stop、断连和全局容量不足。运行 `cargo test -p kestrel-core`、`pdm run pytest tests/serving tests/integration` 与推理数值回归套件。全部请求结束且 GPU 排空后 `active_pages = pending_pages = 0`，允许保留缓存页。
 
 每一阶段对照通过后，只删除该阶段已替代的逻辑。先移除 Python 页号集合，最后切换 `ServingEngine` 的调度与 `BatchingKvCache` 的页表拼装，保留 GPU 张量写入和必要适配。

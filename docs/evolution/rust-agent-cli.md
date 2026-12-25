@@ -1,8 +1,8 @@
-# M4 原生 Agent 与迁移收尾
+# Agent CLI 迁移到 Rust
 
-可用现有 OpenAI HTTP 接口独立开发。默认入口切换依赖 [M3](m3-gateway-worker.md) 联调。目标是用 `agent/` 中的 `kestrel-agent` 替代 Python CLI，并保持审批、证据、恢复与评测能力。启动开销和任务完成情况单独评估。
+可用现有 OpenAI HTTP 接口独立开发。默认入口切换依赖 [推理网关与 GPU Worker 拆分](inference-gateway-and-worker.md) 联调。目标是用 `agent/` 中的 `kestrel-agent` 替代 Python CLI，并保持审批、证据、恢复与评测能力。启动开销和任务完成情况单独评估。
 
-## T4.1 协议、客户端与有界循环
+## 工具协议、模型客户端与执行预算
 
 - `protocol/src/agent.rs` 定义 `list_files`、`read_file`、`write_file`、`edit_file`、`run_command` 与 `final`，严格拒绝未知字段。
 - `agent/src/client.rs` 支持 OpenAI JSON 和 SSE，验证超时、断流、错误及部分输出。未完整解析的动作不得执行。
@@ -10,7 +10,7 @@
 
 **验收**：用模拟服务对照正常完成、非法 JSON 纠错、未知字段、断流和四种预算耗尽。恢复后计数与原运行衔接。
 
-## T4.2 Workspace、审批与有界证据
+## 工作区访问、操作审批与证据限制
 
 - 路径自 `root_fd` 逐分量使用 `openat(O_NOFOLLOW | O_DIRECTORY)`，最终分量使用 `O_NOFOLLOW`。拒绝绝对路径、`..` 和符号链接。保护 `.git`、`.env`、`.env.*`、`.ssh`、`.aws`、`.netrc`、`.npmrc`、`credentials*`、`id_*` 及 `.pem/.key/.p12/.pfx` 等敏感文件。
 - 写入前记录目标原始哈希或不存在状态，审批绑定路径、内容和原始状态。执行前复核，变化时停止。使用同目录临时文件、`sync_all` 与 `renameat`，保留写后摘要以供恢复核验。
@@ -18,7 +18,7 @@
 
 **验收**：覆盖目录穿越、符号链接替换、审批期间外部修改、敏感路径、命令注入、超时残留、Unicode 边界及失效工件引用。
 
-## T4.3 Receipt、Checkpoint 与崩溃恢复
+## 操作回执、检查点与崩溃恢复
 
 Receipt 和 Checkpoint 使用规范 JSON（排序键、紧凑分隔符、明确编码）计算 SHA-256。以运行 ID、`tool_call_id` 和动作摘要关联操作，拒绝同一调用 ID 对应不同动作。日志先追加并持久化，再更新内存状态。文件修改或外部命令与 JSONL 写入之间存在崩溃窗口，按下表恢复。
 
@@ -33,7 +33,7 @@ CLI 保留 `--resume`、`--steer`。Compaction 只压缩有完成凭据的交互
 
 **验收**：分别在意图落盘后、工具产生副作用后、Receipt 落盘后和更新 Checkpoint 时注入中断。验证恢复不会重复写文件、重复执行命令或把未知结果判为成功。
 
-## T4.4 分支评估与清理
+## 分支评估与清理
 
 [branching.py](../../src/tiny_llm/harness/branching.py#L214) 还负责从检查点按不同指令恢复、隔离工作区、运行评测和选择通过的分支。Worker 的 Prefix Cache 只能复用模型计算。计划将分支编排和离线评测放在调用 CLI 的外部工具，CLI 提供可恢复的状态、凭据和机器可读结果。
 

@@ -4,19 +4,19 @@
 
 ## 实施顺序
 
-| 阶段 | 主要工作 | 进入下一阶段前要回答的问题 |
+| 开发计划 | 主要工作 | 进入下一阶段前要回答的问题 |
 |---|---|---|
-| [B0 基准校准](b0-benchmark.md) | Native 与 CLI 复用生成循环，保留独立的 Controlled 驱动 | 改动能被基准测到吗？两次报告可比吗？ |
-| [B1 正确性基线](b1-correctness.md) | 定位逐样本偏差，覆盖 128 至 4096 token | 哪一步开始分歧？哪些误差有参考实验支持？ |
-| [M0 Python 热路径](m0-python-hotpath.md) | 异步生成、批采样、Top-k/Top-p | 贪心与随机采样分别改善了多少？ |
-| [M1 Metal Attention](m1-metal-attention.md) | 测量瓶颈，对比 GQA 共享读取与 Split-KV | 哪些形状能稳定受益？长尾来自哪里？ |
-| [M2.1 页分配器](m2-control-plane.md#allocator) | 全层共享页号，比较静态池和按需增长 | 跨层失败可以回滚吗？内存与拷贝如何权衡？ |
-| [M2.2 Prefix Cache](m2-control-plane.md#prefix) | 不可变共享前缀、可回退私有尾部 | 真实会话能复用多少？会不会污染其他请求？ |
-| [M2.3 RustScheduler](m2-control-plane.md#scheduler) | 批调度、异步提交、取消和延迟回收 | 取消时仍被 GPU 使用的页何时能复用？ |
-| [M3 网关与 Worker](m3-gateway-worker.md) | UDS 协议、HTTP/SSE、背压和 Stop | 慢客户端、断连和重启是否影响其他请求？ |
-| [M4 原生 Agent](m4-rust-agent.md) | Rust CLI、审批、恢复、评测迁移 | 崩溃后能否安全恢复？旧能力是否有去向？ |
+| [生成性能基准校准](generation-benchmark-calibration.md) | Native 与 CLI 复用生成循环，保留独立的 Controlled 驱动 | 改动能被基准测到吗？两次报告可比吗？ |
+| [推理数值回归基线](inference-numerical-regression.md) | 定位逐样本偏差，覆盖 128 至 4096 token | 哪一步开始分歧？哪些误差有参考实验支持？ |
+| [Python 生成与采样优化](generation-and-sampling.md) | 异步生成、批采样、Top-k/Top-p | 贪心与随机采样分别改善了多少？ |
+| [Metal 长上下文分页注意力优化](metal-paged-attention.md) | 测量瓶颈，对比 GQA 共享读取与 Split-KV | 哪些形状能稳定受益？长尾来自哪里？ |
+| [KV 页分配与跨层提交](kv-cache-and-scheduling.md#allocator) | 全层共享页号，比较静态池和按需增长 | 跨层失败可以回滚吗？内存与拷贝如何权衡？ |
+| [共享前缀缓存](kv-cache-and-scheduling.md#prefix) | 不可变共享前缀、可回退私有尾部 | 真实会话能复用多少？会不会污染其他请求？ |
+| [批调度与异步取消](kv-cache-and-scheduling.md#scheduler) | 批调度、异步提交、取消和延迟回收 | 取消时仍被 GPU 使用的页何时能复用？ |
+| [推理网关与 GPU Worker 拆分](inference-gateway-and-worker.md) | UDS 协议、HTTP/SSE、背压和 Stop | 慢客户端、断连和重启是否影响其他请求？ |
+| [Agent CLI 迁移到 Rust](rust-agent-cli.md) | Rust CLI、审批、恢复、评测迁移 | 崩溃后能否安全恢复？旧能力是否有去向？ |
 
-M4 可以用现有 HTTP 服务独立开发，切换默认入口前须通过 M3 联调。Agent 启动时间单独报告，不计入推理吞吐。
+Rust Agent CLI 可以基于现有 HTTP 服务独立开发，切换默认入口前须通过与推理网关和 GPU Worker 的联调。Agent 启动时间单独报告，不计入推理吞吐。
 
 ## 验收与清理
 

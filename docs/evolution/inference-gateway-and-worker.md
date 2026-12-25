@@ -1,8 +1,8 @@
-# M3 网关与 GPU Worker
+# 推理网关与 GPU Worker 拆分
 
-前置为 [M2.3](m2-control-plane.md#scheduler)。网关处理 HTTP/SSE、模板、分词与增量反分词、Stop、背压和断连。Python Worker 持有 GPU stream、模型、KV 张量以及 Rust 控制面，负责批量执行、EOS 和长度上限。两进程只交换控制消息与 token。
+前置为 [批调度与异步取消](kv-cache-and-scheduling.md#scheduler)。网关处理 HTTP/SSE、模板、分词与增量反分词、Stop、背压和断连。Python Worker 持有 GPU stream、模型、KV 张量以及 Rust 控制面，负责批量执行、EOS 和长度上限。两进程只交换控制消息与 token。
 
-## T3.1 协议与流量控制
+## 协议与流量控制
 
 新增 `protocol/`（`kestrel-proto`），定义 OpenAI 请求、响应、SSE 和错误结构，以及本机 UDS 帧。采用大端 `u32` 长度加 MessagePack，约定协议版本、最大帧长和异常帧处理。连接建立时核对模型、tokenizer 修订、特殊 token 和上下文上限。
 
@@ -18,21 +18,21 @@
 
 **验收**：`cargo test -p kestrel-proto`，另做 Rust 与 Python 双向编解码、拆包粘包、超长帧、延迟确认、重复事件和重连测试。覆盖 W=1、W=2 和较大窗口，检查慢消费者场景下的额度守恒。
 
-## T3.2 Worker
+## GPU Worker 的批执行与资源回收
 
-`src/tiny_llm/serving/worker.py` 非阻塞接收消息，执行 `StepPlan`。收到取消后停止新调度，依照 M2 释放凭证和在途引用。连接关闭时取消该连接的请求。托管进程在网关退出或收到终止信号时停止接单、排空 GPU、清理缓存并退出。独立 Worker 可继续服务其他连接。
+`src/tiny_llm/serving/worker.py` 非阻塞接收消息，执行 `StepPlan`。收到取消后停止新调度，按 [KV 缓存回收规则](kv-cache-and-scheduling.md#scheduler) 释放凭证和在途引用。连接关闭时取消该连接的请求。托管进程在网关退出或收到终止信号时停止接单、排空 GPU、清理缓存并退出。独立 Worker 可继续服务其他连接。
 
 **验收**：UDS 集成测试至少覆盖 8 路流式请求。取消其中一路后，其余输出与对照一致，被取消请求的凭证在设备工作完成后释放。验证预填充中断、Worker 异常退出和网关重连，不自动重放已输出部分内容的请求。
 
-## T3.3 网关
+## 推理网关的流式响应与背压
 
 - `tokio` + `axum` 提供 `GET /health`、`GET /v1/models`、`GET /metrics` 和 `POST /v1/chat/completions`（JSON、SSE）。保留 `--spawn-worker` 与 `--worker-socket` 两种启动方式。
 - 用 `minijinja`、`tokenizers` 实现模板与分词，逐字节对照 HF `apply_chat_template`，再核对 token ID。覆盖多轮、system、`enable_thinking`、Unicode 和特殊 token。用滑动窗口匹配 Stop。
 - 校验采样参数和总长度。非法请求返回 400，队列或可用 KV 容量不足时按策略返回 429。SSE 断开触发取消，限制每个连接的缓冲区。
 
-**验收**：对照旧服务的 JSON、SSE、Stop、用量、错误和采样行为。50 并发压测加入慢读、随机断连和重连。持续核对 [M2 页计数](m2-control-plane.md#allocator)，全部请求结束且 GPU 排空后活跃页与待回收页归零，缓存页可以保留。清空缓存后空闲页应等于总页数。报告首 token 延迟、吞吐、取消延迟和 IPC 开销。
+**验收**：对照旧服务的 JSON、SSE、Stop、用量、错误和采样行为。50 并发压测加入慢读、随机断连和重连。持续核对 [KV 页计数](kv-cache-and-scheduling.md#allocator)，全部请求结束且 GPU 排空后活跃页与待回收页归零，缓存页可以保留。清空缓存后空闲页应等于总页数。报告首 token 延迟、吞吐、取消延迟和 IPC 开销。
 
-## T3.4 迁移与清理
+## 迁移与清理
 
 | 现有依赖 | 切换前必须完成 |
 |---|---|

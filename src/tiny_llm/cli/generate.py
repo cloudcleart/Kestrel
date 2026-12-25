@@ -31,6 +31,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--sampler-temp", type=float, default=0)
     parser.add_argument("--sampler-top-p", type=float, default=None)
     parser.add_argument("--sampler-top-k", type=int, default=None)
+    parser.add_argument(
+        "--prefetch",
+        action="store_true",
+        help="submit one greedy token ahead for single-request Week 2/3 inference",
+    )
     parser.add_argument("--enable-thinking", action="store_true")
     parser.add_argument(
         "--disable-paged-attention",
@@ -66,6 +71,16 @@ def main(argv: Sequence[str] | None = None) -> int:
     """
     parser = build_parser()
     args = parser.parse_args(argv)
+
+    if args.prefetch and (
+        args.solution != "tiny_llm"
+        or args.loader not in ("week2", "week3")
+        or args.draft_model
+        or args.sampler_temp != 0
+    ):
+        parser.error(
+            "--prefetch requires greedy tiny_llm week2/3 without a draft model"
+        )
 
     if args.week2_checkpoint is not None and args.loader != "week2":
         parser.error("--week2-checkpoint requires --loader week2")
@@ -197,7 +212,11 @@ def main(argv: Sequence[str] | None = None) -> int:
                     )
                 else:
                     simple_generate_with_kv_cache(
-                        tiny_llm_model, tokenizer, prompt, sampler=sampler
+                        tiny_llm_model,
+                        tokenizer,
+                        prompt,
+                        sampler=sampler,
+                        prefetch=args.prefetch,
                     )
         else:
             sampler = mlx_lm.sample_utils.make_sampler(

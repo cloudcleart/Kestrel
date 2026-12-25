@@ -11,7 +11,7 @@ from typing import Any
 
 import mlx.core as mx
 
-from ..runtime.sampler import make_sampler
+from ..runtime.sampler import greedy, make_sampler
 from .batch_kv_cache import BatchingKvCache
 
 
@@ -144,6 +144,8 @@ def _sample_next_tokens(
     offsets: list[int],
     kv_cache: list[Any],
     samplers: Sequence[Callable[[mx.array], mx.array] | None],
+    *,
+    grouped: bool = False,
 ) -> list[int]:
     """
     Runs one forward step and samples one next token ID per active batch row.
@@ -154,22 +156,34 @@ def _sample_next_tokens(
         offsets: Per-row starting KV-cache offsets of length ``B``.
         kv_cache: Per-layer KV cache list.
         samplers: Per-row sampler callables (None for inactive decode slots).
+        grouped: Materialize active predictions together instead of row by row.
 
     Returns:
         List of length ``B`` containing sampled token IDs (0 for inactive rows).
     """
     logits = model(tokens, offsets, kv_cache, logits_to_keep=1)
     logits = logits[:, -1, :]
-    logprobs = logits - mx.logsumexp(logits, axis=-1, keepdims=True)
-    mx.eval(logprobs)
+    active = [(i, fn) for i, fn in enumerate(samplers) if fn is not None]
+    results = [0] * len(samplers)
+    if not active:
+        return results
 
-    results: list[int] = [0] * len(samplers)
-    for idx, sampler in enumerate(samplers):
-        if sampler is None:
-            continue
-        sampled = sampler(logprobs[idx])
-        mx.eval(sampled)
-        results[idx] = int(sampled.reshape(-1)[0].item())
+    if grouped and all(fn is greedy for _, fn in active):
+        ids = greedy(logits).tolist()
+        return [0 if fn is None else ids[i] for i, fn in enumerate(samplers)]
+
+    logprobs = logits - mx.logsumexp(logits, axis=-1, keepdims=True)
+    if not grouped:
+        mx.eval(logprobs)
+        for i, fn in active:
+            results[i] = int(fn(logprobs[i]).item())
+        return results
+
+    draws = [
+        fn(logits[i] if fn is greedy else logprobs[i]).reshape(()) for i, fn in active
+    ]
+    for (i, _), token in zip(active, mx.stack(draws).tolist(), strict=True):
+        results[i] = int(token)
     return results
 
 
@@ -185,6 +199,7 @@ class _ActiveRequest:
         params: SamplingParams,
         max_seq_len: int,
         prefill_step: int,
+        grouped_sampling: bool = False,
     ):
         self.request_id = request_id
         self.prompt_tokens = mx.array(prompt_tokens, dtype=mx.int32)
@@ -192,9 +207,13 @@ class _ActiveRequest:
         self.params = params
         self.max_seq_len = max_seq_len
         self.prefill_step = prefill_step
+        self.grouped_sampling = grouped_sampling
         self.eos_ids = _eos_token_ids(tokenizer)
         self.sampler = make_sampler(
-            temp=params.temperature, top_p=params.top_p, top_k=params.top_k
+            temp=params.temperature,
+            top_p=params.top_p,
+            top_k=params.top_k,
+            compact=not grouped_sampling,
         )
         self.detokenizer = _make_detokenizer(tokenizer)
         self.kv_cache = model.create_kv_cache()
@@ -302,7 +321,12 @@ class _ActiveRequest:
         end = min(start + self.prefill_step, self.prompt_token_count)
         tokens = self.prompt_tokens[None, start:end]
         sampled = _sample_next_tokens(
-            model, tokens, [start], self.kv_cache, [self.sampler]
+            model,
+            tokens,
+            [start],
+            self.kv_cache,
+            [self.sampler],
+            grouped=self.grouped_sampling,
         )[0]
         for cache in self.kv_cache:
             cache.materialize()
@@ -337,6 +361,7 @@ class ServingEngine:
         max_seq_len: int = 512,
         prefill_step: int = 128,
         model_name: str = "tiny-llm",
+        grouped_sampling: bool = False,
     ):
         """
         Initializes a continuous-batching serving engine.
@@ -348,6 +373,7 @@ class ServingEngine:
             max_batch_size: Maximum concurrent decode slots.
             max_seq_len: Maximum total sequence length (prompt + completion).
             prefill_step: Maximum prompt tokens processed in one prefill chunk.
+            grouped_sampling: Evaluate active sampling rows in one device read.
             model_name: Identifier reported by API endpoints (e.g. ``/v1/models``).
 
         Raises:
@@ -363,6 +389,7 @@ class ServingEngine:
         self.max_batch_size = max_batch_size
         self.max_seq_len = max_seq_len
         self.prefill_step = prefill_step
+        self.grouped_sampling = grouped_sampling
         self.model_name = model_name
 
         self._lock = threading.Lock()
@@ -371,9 +398,7 @@ class ServingEngine:
         self._pending_prefill: _ActiveRequest | None = None
         self._decode_slots: list[_ActiveRequest | None] = [None] * max_batch_size
         self._kv_caches = [
-            BatchingKvCache(
-                max_active_requests=max_batch_size, max_seq_len=max_seq_len
-            )
+            BatchingKvCache(max_active_requests=max_batch_size, max_seq_len=max_seq_len)
             for _ in range(model.num_hidden_layers)
         ]
         self._known_ids: set[str] = set()
@@ -516,6 +541,7 @@ class ServingEngine:
                     params=params,
                     max_seq_len=self.max_seq_len,
                     prefill_step=self.prefill_step,
+                    grouped_sampling=self.grouped_sampling,
                 )
 
             # 2. Advance chunked prefill by one chunk and move completed prefills into a decode slot.
@@ -553,7 +579,12 @@ class ServingEngine:
                 ]
                 token_batch = mx.array(next_tokens, dtype=mx.int32).reshape(-1, 1)
                 sampled_ids = _sample_next_tokens(
-                    self.model, token_batch, offsets, self._kv_caches, samplers
+                    self.model,
+                    token_batch,
+                    offsets,
+                    self._kv_caches,
+                    samplers,
+                    grouped=self.grouped_sampling,
                 )
                 for slot, req in enumerate(self._decode_slots):
                     if req is None:

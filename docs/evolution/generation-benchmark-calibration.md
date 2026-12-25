@@ -1,4 +1,4 @@
-# B0 基准校准
+# 生成性能基准校准
 
 实施顺序从这里开始。本阶段建立可重复的同步对照，暂不引入异步优化。通用指标见[基准指南](../benchmarking.md)。
 
@@ -39,11 +39,11 @@ pdm run benchmark --suite quick --offline --category inference --category native
 pdm run benchmark --compare benchmark_results/BASE/summary.json benchmark_results/CURRENT/summary.json
 ```
 
-**通过条件**：新旧同步输出等价，两种模式的 128、512、2048 输入均有结果，Native 的调用路径有回归测试。对齐设备、模型修订、量化、依赖、输入、种子、预热、重复次数和缓存状态。按长度报告吞吐中位数、波动、首 token 延迟（TTFT）、相邻 token 间隔（ITL）及峰值内存。差异落在波动范围内时增加独立重复，暂不认定提速。B1 如修复了生产路径，须重建同步基线。
+**通过条件**：新旧同步输出等价，两种模式的 128、512、2048 输入均有结果，Native 的调用路径有回归测试。对齐设备、模型修订、量化、依赖、输入、种子、预热、重复次数和缓存状态。按长度报告吞吐中位数、波动、首 token 延迟（TTFT）、相邻 token 间隔（ITL）及峰值内存。差异落在波动范围内时增加独立重复，暂不认定提速。若数值回归排查后修复了生产路径，须重建同步基线。
 
 ## 首次同步基线（2026-12-24）
 
-本地报告位于 `benchmark_results/20261224_195258/`。运行环境为 `1773b29` 加 B0 工作区改动，Apple M1 8 GB，MLX 0.32.0，MLX-LM 0.31.3，Qwen3-0.6B-MLX-4bit 修订 `173234aa840d113125e9f2271100ddbaf16c9620`。Quick 合成输入，种子 42，每组预热 1 次、独立重复 3 次，两个引擎和两种模式共 36 条记录，每条输出 128 token。
+本地报告位于 `benchmark_results/20261224_195258/`。运行环境为 `1773b29` 加生成基准校准的工作区改动，Apple M1 8 GB，MLX 0.32.0，MLX-LM 0.31.3，Qwen3-0.6B-MLX-4bit 修订 `173234aa840d113125e9f2271100ddbaf16c9620`。Quick 合成输入，种子 42，每组预热 1 次、独立重复 3 次，两个引擎和两种模式共 36 条记录，每条输出 128 token。
 
 下表为 Kestrel Paged，吞吐列为 Decode 中位数（tokens/s），括号内为样本标准差。旧 Native 为同机单独运行，未与新版本交替，不能据此断言微小变化来自接口改造。
 
@@ -53,4 +53,4 @@ pdm run benchmark --compare benchmark_results/BASE/summary.json benchmark_result
 | 512 | 58.08 (0.47) | 58.48 (0.80) | 58.58 (0.59) | 558.17 | 21.11 | 744.10 |
 | 2048 | 29.28 (0.80) | 29.61 (1.05) | 29.27 (0.43) | 2552.43 | 60.79 | 1078.10 |
 
-另用相同三组输入逐 token 对照旧、新 Kestrel 适配器，384 个输出 ID、文本和结束原因均一致。同步接口切换未显示超出本轮波动的吞吐差异。这项检查只验证迁移前后行为，跨引擎数值误差留给 [B1](b1-correctness.md)。
+另用相同三组输入逐 token 对照旧、新 Kestrel 适配器，384 个输出 ID、文本和结束原因均一致。同步接口切换未显示超出本轮波动的吞吐差异。这项检查只验证迁移前后行为，跨引擎数值误差留给 [推理数值回归基线](inference-numerical-regression.md)。
