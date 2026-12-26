@@ -72,3 +72,14 @@ def test_unified_pages_requires_week3(cli):
     assert not cli.build_parser().parse_args([]).unified_pages
     with pytest.raises(SystemExit):
         cli.main(["--loader", "week2", "--unified-pages"])
+
+
+def test_prefix_cache_is_opt_in_and_requires_unified_pages():
+    parser = serve_cli.build_parser()
+    assert parser.parse_args([]).prefix_cache_pages == 0
+    args = parser.parse_args(["--unified-pages", "--prefix-cache-pages", "16"])
+    assert args.prefix_cache_pages == 16
+    with pytest.raises(SystemExit):
+        serve_cli.main(["--prefix-cache-pages", "16"])
+    with pytest.raises(SystemExit):
+        serve_cli.main(["--unified-pages", "--prefix-cache-pages", "-1"])

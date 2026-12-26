@@ -30,6 +30,7 @@ class PageCoordinator:
         self.generations = {}
         self.active = None
         self.failed = False
+        self.idle_prefixes = {}
         self.batch_key = None
         self.batch_table = None
 
@@ -91,6 +92,8 @@ class _Request(TinyKvPagedCache):
     def __init__(self, owner):
         super().__init__(owner.pools[0])
         self._owner = owner
+        self.shared_len = 0
+        self.prefix_pool_target = 0
         self.pending = set()
         self.operation = None
 
@@ -101,10 +104,13 @@ class _Request(TinyKvPagedCache):
                 raise RuntimeError("Cannot release or rewind an in-flight KV request")
             if count is not None and not 0 <= count <= self.offset:
                 raise ValueError("Invalid KV rewind")
+            if count is not None and self.offset - count < self.shared_len:
+                raise ValueError("Cannot rewind a shared prefix; start a fresh request")
             if count == 0:
                 return
             if not self.offset:
                 self.prefill_token_budget = None
+                self.prefix_pool_target = 0
                 return
             if self.pending and self.operation != count:
                 if count is not None:
@@ -116,6 +122,8 @@ class _Request(TinyKvPagedCache):
                 self.pending.clear()
                 if count is None:
                     self._release()
+                    self.shared_len = 0
+                    self.prefix_pool_target = 0
                 else:
                     self._rewind(count)
 
@@ -140,6 +148,10 @@ class _View(TinyKvPagedCache):
     @property
     def offset(self):
         return self._request.offset
+
+    @property
+    def shared_len(self):
+        return self._request.shared_len
 
     @property
     def _leases(self):
@@ -273,9 +285,28 @@ class _Step:
         owner, active, length = self.owner, self.active, self.length
         pools = owner.pools
         primary = pools[0]
-        allocator = copy(primary)
         limits = [pool.max_pages for pool in pools if pool.max_pages is not None]
-        allocator.max_pages = min(limits, default=None)
+        limit = min(limits, default=None)
+        target = max(request.prefix_pool_target for _, request in active)
+        if limit is not None:
+            target = min(target, limit)
+        # Keep idle history while growth fits the request's pool budget. Once
+        # exhausted, reclaim leaves before extending storage for active work.
+        threshold = max(primary.capacity, target)
+        if owner.idle_prefixes:
+            size = primary.page_size
+            needed = 0
+            for _, request in active:
+                end = request.offset + length
+                if not request.offset and request.prefill_token_budget:
+                    end = max(end, request.prefill_token_budget)
+                needed += (end + size - 1) // size - len(request.page_ids)
+            while (
+                owner.idle_prefixes and len(primary.used_page_ids) + needed > threshold
+            ):
+                next(iter(owner.idle_prefixes)).evict()
+        allocator = copy(primary)
+        allocator.max_pages = limit
         allocator.used_page_ids = primary.used_page_ids.copy()
         allocator.free_page_ids = primary.free_page_ids.copy()
         for pool in pools:
@@ -323,6 +354,14 @@ class _Step:
             self.table = mx.array([self.rows[0][1]], dtype=mx.int32)
         if allocator.num_pages > capacity:
             capacity = max(4, 1 << (allocator.num_pages - 1).bit_length())
+        # Clamp geometric rounding (e.g. 9 -> 12 instead of 16) only when
+        # all required storage fits. Longer active sequences may grow further.
+        if (
+            target > primary.capacity
+            and allocator.num_pages <= target
+            and all(r.offset or r.prefill_token_budget is None for _, r in active)
+        ):
+            capacity = min(capacity, target)
         if allocator.max_pages is not None:
             if allocator.num_pages > allocator.max_pages:
                 raise OutOfPages("Layer capacity exhausted")

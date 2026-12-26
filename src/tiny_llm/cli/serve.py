@@ -33,6 +33,15 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="commit paged KV updates across all Week 3 layers after device completion",
     )
+    parser.add_argument(
+        "--prefix-cache-pages",
+        type=int,
+        default=0,
+        help=(
+            "retain full prompt pages for greedy requests in one trust domain "
+            "and plan pool space for these pages plus one tail per slot (default: off)"
+        ),
+    )
     return parser
 
 
@@ -50,6 +59,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.unified_pages and (args.loader != "week3"):
         parser.error("--unified-pages requires the Week 3 paged model")
+    if args.prefix_cache_pages < 0 or (
+        args.prefix_cache_pages and not args.unified_pages
+    ):
+        parser.error(
+            "--prefix-cache-pages must be nonnegative and requires --unified-pages when enabled"
+        )
     if args.device != "gpu":
         parser.error("The serving models require --device gpu")
 
@@ -76,6 +91,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             max_batch_size=args.max_batch_size,
             max_seq_len=args.max_seq_len,
             prefill_step=args.prefill_step,
+            prefix_cache_pages=args.prefix_cache_pages,
             model_name=model_name,
         ) as engine:
             server = create_http_server(engine, host=args.host, port=args.port)

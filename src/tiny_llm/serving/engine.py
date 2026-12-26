@@ -12,6 +12,7 @@ from typing import Any
 import mlx.core as mx
 
 from ..runtime.paged_step import uses_unified_pages
+from ..runtime.prefix_cache import PrefixCache
 from ..runtime.sampler import greedy, make_sampler
 from .batch_kv_cache import BatchingKvCache
 
@@ -215,6 +216,7 @@ class _ActiveRequest:
         params: SamplingParams,
         max_seq_len: int,
         prefill_step: int,
+        prefix_cache: PrefixCache | None = None,
         grouped_sampling: bool = False,
     ):
         self.request_id = request_id
@@ -233,7 +235,13 @@ class _ActiveRequest:
         )
         self.detokenizer = _make_detokenizer(tokenizer)
         self.kv_cache = model.create_kv_cache()
-        self.offset = 0
+        self.prefix_cache = prefix_cache if params.temperature == 0 else None
+        self.prompt_ids = prompt_tokens if self.prefix_cache else None
+        self.offset = (
+            self.prefix_cache.attach(self.kv_cache, prompt_tokens)
+            if self.prefix_cache
+            else 0
+        )
         self.completion_tokens = 0
         self.next_token: int | None = None
         self.is_prefill_done = False
@@ -349,6 +357,9 @@ class _ActiveRequest:
         self.offset = end
         if end < self.prompt_token_count:
             return None
+        if self.prefix_cache:
+            self.prefix_cache.publish(self.kv_cache, self.prompt_ids)
+            self.prompt_ids = None
         self.is_prefill_done = True
         return self._consume_token(sampled, update_offset=False)
 
@@ -377,6 +388,7 @@ class ServingEngine:
         max_seq_len: int = 512,
         prefill_step: int = 128,
         model_name: str = "tiny-llm",
+        prefix_cache_pages: int = 0,
         grouped_sampling: bool = False,
     ):
         """
@@ -390,6 +402,8 @@ class ServingEngine:
             max_seq_len: Maximum total sequence length (prompt + completion).
             prefill_step: Maximum prompt tokens processed in one prefill chunk.
             grouped_sampling: Evaluate active sampling rows in one device read.
+            prefix_cache_pages: Maximum indexed prompt pages. The pool may grow
+                on demand to this budget plus one tail per slot. Zero disables reuse.
             model_name: Identifier reported by API endpoints (e.g. ``/v1/models``).
 
         Raises:
@@ -399,6 +413,21 @@ class ServingEngine:
         if max_batch_size <= 0 or max_seq_len <= 0 or prefill_step <= 0:
             raise ValueError(
                 "max_batch_size, max_seq_len, and prefill_step must be positive"
+            )
+        self.prefix_cache = None
+        if prefix_cache_pages < 0:
+            raise ValueError("prefix_cache_pages must be nonnegative")
+        if prefix_cache_pages:
+            if not uses_unified_pages(model):
+                raise ValueError("Prefix caching requires unified pages")
+            if model.page_pools[0].page_size % prefill_step:
+                raise ValueError(
+                    "prefill_step must divide page_size for prefix caching"
+                )
+            self.prefix_cache = PrefixCache(
+                model.page_coordinator,
+                prefix_cache_pages,
+                max_batch_size=max_batch_size,
             )
         self.model = model
         self.tokenizer = tokenizer
@@ -557,6 +586,7 @@ class ServingEngine:
                     params=params,
                     max_seq_len=self.max_seq_len,
                     prefill_step=self.prefill_step,
+                    prefix_cache=self.prefix_cache,
                     grouped_sampling=self.grouped_sampling,
                 )
 
@@ -793,6 +823,8 @@ class ServingEngine:
                 for layer_cache in self._kv_caches:
                     layer_cache.remove_request(slot)
                 self._decode_slots[slot] = None
+            if self.prefix_cache:
+                self.prefix_cache.clear()
             self._known_ids.clear()
             for sub in self._subscribers.values():
                 sub.put(None)
