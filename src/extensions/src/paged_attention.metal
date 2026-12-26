@@ -662,3 +662,88 @@ inline float paged_row_sum(thread const simdgroup_matrix<float, 8, 8>* tiles) {
         }
     }
 }
+
+struct DecodeState {
+    float4 query;
+    float4 acc;
+    float peak;
+    float weight;
+
+    METAL_FUNC void update(float4 k, float4 v, float scale) thread {
+        float product = query.x * k.x;
+        product += query.y * k.y;
+        product += query.z * k.z;
+        product += query.w * k.w;
+        const float score = simd_sum(product) * scale;
+        const float m = max(peak, score);
+        // The larger logit contributes exp(0) = 1. Keep precise exp for
+        // the other weight, matching the original online normalization.
+        const float decay = exp(min(peak, score) - m);
+        const float a = peak < score ? decay : 1.0f;
+        const float b = peak < score ? 1.0f : decay;
+        acc = acc * a + b * v;
+        weight = weight * a + b;
+        peak = m;
+    }
+
+    METAL_FUNC void store(device float* dst, uint lane) const thread {
+        for (uint d = 0; d < 4; ++d) dst[lane * 4 + d] = acc[d];
+        if (lane == 0) {
+            dst[128] = peak;
+            dst[129] = weight;
+        }
+    }
+};
+
+// Single-token BF16, D=128, page size 128, two query heads per KV head.
+// Split the existing 32 strided scans across 8 threadgroups. Keeping the
+// slot order within each SIMD group preserves the original FP32 recurrence.
+kernel void paged_decode_paired(
+    device const bfloat* q [[buffer(0)]],
+    device const bfloat4* keys [[buffer(1)]],
+    device const bfloat4* values [[buffer(2)]],
+    device const int* table [[buffer(3)]],
+    device const int* lengths [[buffer(4)]],
+    device float* partial [[buffer(5)]],
+    constant float& scale [[buffer(6)]],
+    uint2 block [[threadgroup_position_in_grid]],
+    uint lane [[thread_index_in_simdgroup]],
+    uint group [[simdgroup_index_in_threadgroup]]) {
+    const uint kv = block.x;
+    const uint scan = block.y * 4 + group;
+    const uint n = lengths[0];
+    const uint i = kv * 256 + lane * 4;
+    DecodeState first{float4(q[i], q[i+1], q[i+2], q[i+3]), 0, -INFINITY, 0};
+    DecodeState second{float4(q[i+128], q[i+129], q[i+130], q[i+131]), 0, -INFINITY, 0};
+    for (uint pos = 0; pos < n; pos += 128) {
+        const size_t base = (size_t(table[pos / 128]) * 8 + kv) * 128;
+        for (uint slot = scan; slot < min(128u, n - pos); slot += 32) {
+            const size_t i = (base + slot) * 32 + lane;
+            const float4 k = float4(keys[i]);
+            const float4 v = float4(values[i]);
+            first.update(k, v, scale);
+            second.update(k, v, scale);
+        }
+    }
+    // [head, scan, 130]: 128 unnormalized values, maximum and denominator.
+    device float* dst = partial + (kv * 64 + scan) * 130;
+    first.store(dst, lane);
+    second.store(dst + 32 * 130, lane);
+}
+
+// Each lane owns the same scan as in the original transpose reduction.
+kernel void paged_decode_merge(
+    device const float* partial [[buffer(0)]],
+    device bfloat* out [[buffer(1)]],
+    uint row [[threadgroup_position_in_grid]],
+    uint lane [[thread_index_in_simdgroup]],
+    uint group [[simdgroup_index_in_threadgroup]]) {
+    device const float* src = partial + (row * 32 + lane) * 130;
+    const float m = simd_max(src[128]);
+    const float factor = src[129] > 0 ? exp(src[128] - m) : 0.0f;
+    const float total = simd_sum(src[129] * factor);
+    for (uint d = group; d < 128; d += 8) {
+        const float sum = simd_sum(src[d] * factor);
+        if (!lane) out[row * 128 + d] = bfloat(total > 0 ? sum / total : 0.f);
+    }
+}

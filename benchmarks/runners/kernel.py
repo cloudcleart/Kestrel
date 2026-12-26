@@ -592,7 +592,7 @@ def run_kernel_benchmark(config: KernelBenchConfig | None = None) -> dict[str, A
                         t,
                         estimated_bytes=(2 * Hq * D + 2 * Hkv * ctx * D) * bpe,
                         estimated_flops=4 * Hq * ctx * D,
-                        notes="Kestrel Metal paged_attention_decode_bf16_d128 vs mx.fast.sdpa",
+                        notes="Kestrel Metal BF16 paged decode (shape-dependent dispatch) vs mx.fast.sdpa",
                     )
                 )
                 cache.release()
