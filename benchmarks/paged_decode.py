@@ -221,6 +221,100 @@ def compare_dispatch(adapter, prompt, steps, repeats):
         adapter.reset_cache(cache, reset_pools=True)
 
 
+def trace_first_decode(adapter, prompt, repeats, layout):
+    """Separate graph submission from host waits at fixed pool capacity."""
+    model = adapter._model
+    expected = None
+    for rep in range(repeats):
+        for sync in (False, True) if rep % 2 == 0 else (True, False):
+            page = model.page_pools[0].page_size
+            prepare(adapter, "reserved", (len(prompt) + 2 + page - 1) // page, layout)
+            cache = adapter.create_cache()
+            try:
+                tokens = mx.array([prompt], dtype=mx.int32)
+                mx.eval(tokens)
+                ids, timings = [], []
+                for offset in (0, len(prompt), len(prompt) + 1):
+                    start = perf_counter_ns()
+                    logits = model(tokens, offset, cache, logits_to_keep=1)
+                    tokens = mx.argmax(logits[:, -1, :], axis=-1)[:, None]
+                    mx.async_eval(tokens)
+                    submit = perf_counter_ns()
+                    if sync and not offset:
+                        mx.synchronize()
+                    ids.append(int(tokens.item()))
+                    end = perf_counter_ns()
+                    timings.append(
+                        dict(
+                            submit_ms=(submit - start) / 1e6,
+                            wait_ms=(end - submit) / 1e6,
+                        )
+                    )
+                if expected is not None and ids != expected:
+                    raise RuntimeError("Different tokens after synchronization")
+                expected = ids
+                print(json.dumps(dict(rep=rep, sync=sync, steps=timings)), flush=True)
+            finally:
+                adapter.reset_cache(cache)
+
+
+def compare_first_decode(adapter, prompt, steps, repeats):
+    """Alternate cold requests with and without up-front KV storage."""
+    pools = adapter._model.page_pools
+    expected = None
+    for rep in range(repeats):
+        for native in (True, False):
+            for reserve in (False, True) if rep % 2 == 0 else (True, False):
+                adapter.reset_cache([], reset_pools=True)
+                with ExitStack() as stack:
+                    if not reserve:
+                        stack.enter_context(
+                            patch.object(
+                                paged_kv_cache.TinyKvPagedPool,
+                                "reserve_prefill",
+                                lambda *args: None,
+                            )
+                        )
+                    mx.reset_peak_memory()
+                    if native:
+                        result = adapter.generate(prompt, max_new_tokens=steps + 1)
+                        ids = result.token_ids
+                        trace = result.trace
+                        times = [trace.prefill_forward_ns / 1e6]
+                        times.extend(t / 1e6 for t in trace.decode_forward_ns)
+                        total = (trace.request_end_ns - trace.request_start_ns) / 1e6
+                    else:
+                        ids, rows = measure(adapter, prompt, steps)
+                        times = [row["ms"] for row in rows]
+                        total = sum(times)
+                if len(ids) != steps + 1 or (expected is not None and ids != expected):
+                    raise RuntimeError("Different output tokens across requests")
+                expected = ids
+                if any(pool.used_page_ids for pool in pools):
+                    raise RuntimeError("Leaked KV pages")
+                capacity, growths, copied = counters(pools)
+                print(
+                    json.dumps(
+                        dict(
+                            mode="native" if native else "controlled",
+                            rep=rep,
+                            reserve=reserve,
+                            length=len(prompt),
+                            outputs=len(ids),
+                            ttft_ms=times[0],
+                            first_ms=times[1],
+                            later_ms=median(times[2:]),
+                            total_ms=total,
+                            capacity=capacity,
+                            growths=growths,
+                            copied_mib=copied / 2**20,
+                            peak_mib=mx.get_peak_memory() / 2**20,
+                        )
+                    ),
+                    flush=True,
+                )
+
+
 def main():
     """Rotate pool conditions and compare identical token histories."""
     parser = argparse.ArgumentParser(description=__doc__)
@@ -229,6 +323,8 @@ def main():
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--replay", action="store_true")
     modes.add_argument("--compare-dispatch", action="store_true")
+    modes.add_argument("--compare-first-decode", action="store_true")
+    modes.add_argument("--trace-first-decode", action="store_true")
     args = parser.parse_args()
     if args.steps < 2 or args.repeats < 1:
         parser.error("Need at least two decode steps and one repeat")
@@ -238,6 +334,8 @@ def main():
     adapter.load_model("Qwen/Qwen3-0.6B-MLX-4bit", offline=True)
     try:
         lengths = (128, 512, 2048) if args.replay else (2047, 2048, 2049)
+        if args.compare_first_decode or args.trace_first_decode:
+            lengths = (2048,)
         if args.compare_dispatch:
             lengths = (512, 1024, 2048, 3968)
         bundle = build_synthetic_bundle(
@@ -254,6 +352,12 @@ def main():
         modes = ["cold", "reserved", "reused"]
         for sample in bundle.samples:
             prompt = sample.prompt_token_ids
+            if args.trace_first_decode:
+                trace_first_decode(adapter, prompt, args.repeats, layout)
+                continue
+            if args.compare_first_decode:
+                compare_first_decode(adapter, prompt, args.steps, args.repeats)
+                continue
             if args.compare_dispatch:
                 compare_dispatch(adapter, prompt, args.steps, args.repeats)
                 continue

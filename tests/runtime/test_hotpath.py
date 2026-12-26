@@ -174,3 +174,50 @@ def test_compact_maps_sorted_ids_back_to_vocabulary():
     sample = make_sampler(temp=1, top_k=2, top_p=0.5)
     assert sample(x).tolist() == [3, 0]
     assert sample(x[0]).item() == 3
+
+
+@pytest.mark.parametrize("ahead", [False, True])
+@pytest.mark.parametrize("limit,pages", [(1, 1), (3, 2), (4, 3), (10, 6)])
+def test_token_budget_reserves_only_cached_positions(ahead, limit, pages):
+    """The final prediction never needs a KV position, even with prefetch."""
+    model = CountingModel()
+    cache = model.create_kv_cache()
+    output = stream_tokens(
+        model,
+        mx.array([0, 1]),
+        max_tokens=limit,
+        cache=cache,
+        eos_token_ids=set(),
+        prefetch=ahead,
+    )
+    assert next(output) == 2
+    assert model.pool.capacity == pages
+    assert cache[0].num_pages == (2 if ahead and limit > 1 else 1)
+    assert list(output) == list(range(3, limit + 2))
+    assert cache[0].offset == limit + 1
+    assert model.pool.storage_growths == 1
+    assert model.pool.copied_bytes_on_growth == 0
+    cache[0].release()
+    assert not model.pool.used_page_ids
+
+
+def test_early_eos_and_warm_pool_budget():
+    """Unused capacity remains reusable and never counts as live pages."""
+    model = CountingModel()
+    for limit, expected_capacity in [(10, 6), (1, 6), (12, 7)]:
+        output = stream_tokens(
+            model, mx.array([0, 1]), max_tokens=limit, eos_token_ids={2}
+        )
+        assert list(output) == []
+        assert model.pool.capacity == expected_capacity
+        assert model.pool.num_pages == model.pool.num_free_pages == 1
+
+
+def test_unbounded_stream_keeps_dynamic_growth():
+    """A missing output limit keeps the geometric allocation strategy."""
+    model = CountingModel()
+    assert list(stream_tokens(model, mx.array([0, 1]), eos_token_ids={10})) == list(
+        range(2, 10)
+    )
+    assert model.pool.capacity == 8
+    assert model.pool.storage_growths == 2

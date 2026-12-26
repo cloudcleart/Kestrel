@@ -241,12 +241,63 @@ def test_task_2_mixed_pools_fail_before_any_batch_row_mutates():
     assert batch.HD is None
 
 
+@pytest.mark.parametrize(
+    "length, capacity", [(15, 4), (16, 5), (17, 8), (32, 9), (33, 16)]
+)
+def test_cold_prefill_leaves_room_for_first_decode(length, capacity):
+    """Reserve backing storage without publishing the next token or page."""
+    pool = TinyKvPagedPool(page_size=4)
+    cache = TinyKvPagedCache(pool=pool)
+    key, value = _random_chunk(length)
+    metadata = cache.update_and_fetch_paged(key, value)
+    pages = (length + 3) // 4
+    assert pool.capacity == capacity
+    assert pool.num_pages == cache.num_pages == pages
+    assert metadata.key_pages.shape[0] == metadata.value_pages.shape[0] == pages
+    assert metadata.block_table.tolist() == [list(range(pages))]
+    assert metadata.context_lens.tolist() == [length]
+
+    next_key, next_value = _random_chunk(1)
+    cache.update_and_fetch_paged(next_key, next_value)
+    assert pool.storage_growths == 1
+    assert pool.copied_pages_on_growth == pool.copied_bytes_on_growth == 0
+    assert cache.offset == length + 1
+    actual_key, actual_value = cache.gather_dense()
+    assert_allclose(
+        actual_key, mx.concat([key, next_key], axis=2), precision=mx.float32
+    )
+    assert_allclose(
+        actual_value, mx.concat([value, next_value], axis=2), precision=mx.float32
+    )
+
+
+def test_reserved_page_exhaustion_preserves_live_request():
+    """Grow back to geometric capacity without overwriting another request."""
+    pool = TinyKvPagedPool(page_size=4)
+    first = TinyKvPagedCache(pool=pool)
+    second = TinyKvPagedCache(pool=pool)
+    key, value = _random_chunk(16)
+    first.update_and_fetch_paged(key, value)
+    second.update_and_fetch_paged(*_random_chunk(4))
+    assert pool.capacity == pool.num_pages == 5
+    first.update_and_fetch_paged(*_random_chunk(1))
+    assert pool.capacity == 8
+    assert pool.copied_pages_on_growth == 5
+    assert set(first.page_ids).isdisjoint(second.page_ids)
+    actual_key, actual_value = first.gather_dense()
+    assert_allclose(actual_key[:, :, :16], key, precision=mx.float32)
+    assert_allclose(actual_value[:, :, :16], value, precision=mx.float32)
+    first.release()
+    second.release()
+    assert pool.num_free_pages == pool.num_pages == 6
+
+
 def test_task_1_paged_pool_grows_storage_geometrically():
     pool = TinyKvPagedPool(page_size=4)
     cache = TinyKvPagedCache(pool=pool)
-    key, value = _random_chunk(17)
-
-    cache.update_and_fetch_paged(key, value)
+    # A later append of unknown length still grows the original allocation.
+    cache.update_and_fetch_paged(*_random_chunk(13))
+    cache.update_and_fetch_paged(*_random_chunk(4))
 
     assert pool.num_pages == 5
     assert pool.capacity == 8

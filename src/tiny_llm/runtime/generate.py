@@ -10,7 +10,20 @@ from ..models.qwen3 import (
     Qwen3PagedModel,
     Qwen3ReferenceModel,
 )
+from .paged_kv_cache import TinyKvPagedCache
 from .sampler import greedy
+
+
+def _plan_paged_prefill(caches: Sequence[Any], positions: int | None) -> None:
+    """Pass the request's maximum cached length to its paged layers.
+
+    Args:
+        caches: Request-local cache handles, one per layer.
+        positions: Prompt plus consumed output tokens, or None if unbounded.
+    """
+    for layer in caches:
+        if isinstance(layer, TinyKvPagedCache):
+            layer.prefill_token_budget = positions
 
 
 def _release_kv_cache(kv_cache: Sequence[Any] | None) -> None:
@@ -66,6 +79,7 @@ def generate_tokens(
     output: list[int] = []
     offset = 0
     try:
+        _plan_paged_prefill(caches, tokens.size + max_tokens - 1)
         for _ in range(max_tokens):
             logits = model(tokens, offset, caches)
             token = int(mx.argmax(logits[:, -1, :], axis=-1).item())
@@ -157,6 +171,10 @@ def stream_tokens(
     pending = None
     stream = mx.default_stream(mx.default_device()) if ahead else None
     try:
+        # The final prediction is emitted without another model invocation.
+        _plan_paged_prefill(
+            kv_cache, None if max_tokens is None else offset + max_tokens - 1
+        )
         current = predict(prompt_tokens, 0)
         if ahead:
             mx.async_eval(current)
@@ -200,6 +218,7 @@ def simple_generate_with_kv_cache(
     sampler: Callable[[mx.array], mx.array] | None = None,
     *,
     prefetch: bool = False,
+    max_tokens: int | None = None,
 ) -> str:
     """
     Generate text while reusing one request-scoped KV cache.
@@ -210,6 +229,7 @@ def simple_generate_with_kv_cache(
         prompt: Input text to prefill into the KV cache.
         sampler: Optional token sampler. None uses greedy decoding.
         prefetch: Submit one extra greedy step before reading the current token.
+        max_tokens: Optional output limit used to size paged KV storage.
 
     Returns:
         The generated text, excluding the input prompt.
@@ -234,6 +254,7 @@ def simple_generate_with_kv_cache(
             eos_token_ids=eos_token_ids,
             sampler=sampler,
             prefetch=prefetch,
+            max_tokens=max_tokens,
         )
     ) as predictions:
         for token_id in predictions:
@@ -385,6 +406,10 @@ def speculative_generate(
     prompt_tokens = mx.array(prompt_ids, dtype=mx.int32)
     try:
         cache = model.create_kv_cache()
+        positions = prompt_tokens.size + max_tokens - 1
+        # Verification can also consume the last proposed output before stopping.
+        verify_last = proposal_length > 0 and max_tokens > 1
+        _plan_paged_prefill(cache, positions + int(verify_last))
         # Target prefill establishes the first accepted token. Delay draft
         # allocation so an immediate target EOS incurs no draft-model work.
         token, offset = _greedy_step(model, prompt_tokens, 0, cache)
@@ -419,6 +444,7 @@ def speculative_generate(
                 break
             if proposal_length and draft_cache is None:
                 draft_cache = draft_model.create_kv_cache()
+                _plan_paged_prefill(draft_cache, positions)
                 draft_first, draft_offset = _greedy_step(
                     draft_model, prompt_tokens, 0, draft_cache
                 )

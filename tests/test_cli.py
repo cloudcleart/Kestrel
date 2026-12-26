@@ -49,3 +49,13 @@ def test_agent_cli_parser_and_helpers(tmp_path: Path):
     )
     with pytest.raises(ValueError, match="workspace-relative"):
         agent_cli.receipt_path(tmp_path, Path("../escape.jsonl"))
+
+
+def test_generate_cli_output_limit():
+    args = generate_cli.build_parser().parse_args(
+        ["--loader", "week3", "--max-tokens", "512"]
+    )
+    assert args.max_tokens == 512
+    assert generate_cli.build_parser().parse_args([]).max_tokens is None
+    with pytest.raises(SystemExit):
+        generate_cli.main(["--loader", "week3", "--max-tokens", "0"])

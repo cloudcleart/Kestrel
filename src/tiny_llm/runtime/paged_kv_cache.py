@@ -159,7 +159,36 @@ class TinyKvPagedPool:
             self._value_pages[page_id : page_id + 1],
         )
 
-    def _ensure_page_storage(self, key: mx.array, value: mx.array) -> None:
+    def reserve_prefill(
+        self, key: mx.array, value: mx.array, token_budget: int | None = None
+    ) -> None:
+        """Reserve backing storage without claiming any logical pages.
+
+        Args:
+            key: Validated prompt keys with shape [1, heads, length, dim].
+            value: Matching prompt values.
+            token_budget: Maximum cached positions for this request, including
+                its prompt. An unknown budget leaves room for the first decode.
+        """
+        if token_budget is not None:
+            pages = (token_budget + self.page_size - 1) // self.page_size
+            # Free page IDs and unassigned storage both count toward the budget.
+            required = len(self.used_page_ids) + pages
+            if required > self.capacity:
+                self._ensure_page_storage(key, value, minimum_pages=required)
+            return
+        if self.capacity or self.num_pages:
+            return
+        length = key.shape[2]
+        pages = (length + self.page_size - 1) // self.page_size
+        # Keep geometric sizing, but leave just one extra physical page when
+        # the prompt exactly fills the allocation. No page IDs are claimed.
+        capacity = max(4, 1 << (pages - 1).bit_length(), length // self.page_size + 1)
+        self._ensure_page_storage(key, value, minimum_pages=capacity)
+
+    def _ensure_page_storage(
+        self, key: mx.array, value: mx.array, *, minimum_pages: int = 0
+    ) -> None:
         """Allocate enough backing storage for the current page count."""
         B, H, _, D = key.shape
         assert B == 1
@@ -170,11 +199,13 @@ class TinyKvPagedPool:
             assert self._value_pages.shape == self._key_pages.shape
             assert self._key_pages.dtype == key.dtype
             assert self._value_pages.dtype == value.dtype
-            if self.capacity >= self.num_pages:
+            if self.capacity >= max(self.num_pages, minimum_pages):
                 return
 
-        # Grow geometrically to avoid reallocating every time a page is added.
-        new_capacity = max(4, self.num_pages, self.capacity * 2)
+        # Only unplanned growth rounds up to the next geometric capacity.
+        new_capacity = minimum_pages or max(
+            4, self.num_pages, 1 << self.capacity.bit_length()
+        )
         new_key_pages = mx.zeros((new_capacity, H, self.page_size, D), dtype=key.dtype)
         new_value_pages = mx.zeros(
             (new_capacity, H, self.page_size, D), dtype=value.dtype
@@ -272,6 +303,7 @@ class TinyKvPagedCache(TinyKvCache):
     def __init__(self, pool: TinyKvPagedPool):
         self.pool = pool
         self.page_size = self.pool.page_size
+        self.prefill_token_budget: int | None = None
         # Page IDs follow logical token order, not physical allocation order.
         # All pages except the tail are full; sum(page_lens) always equals offset.
         self.page_ids: list[int] = []
@@ -299,6 +331,8 @@ class TinyKvPagedCache(TinyKvCache):
         start = 0
 
         try:
+            if not self.page_ids:
+                self.pool.reserve_prefill(key, value, self.prefill_token_budget)
             # First fill the existing tail page if it has free slots.
             if self.page_ids and self.page_lens[-1] < self.page_size:
                 page_id = self.page_ids[-1]
@@ -478,4 +512,5 @@ class TinyKvPagedCache(TinyKvCache):
             self.pool.free_page(page_id)
         self.page_ids.clear()
         self.page_lens.clear()
+        self.prefill_token_budget = None
         self.offset = 0

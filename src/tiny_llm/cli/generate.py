@@ -28,6 +28,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--solution", type=str, default="tiny_llm")
     parser.add_argument("--loader", type=str, default="week1")
     parser.add_argument("--device", type=str, default="gpu")
+    parser.add_argument(
+        "--max-tokens",
+        type=int,
+        default=None,
+        help="limit generated tokens and size paged KV storage for the request",
+    )
     parser.add_argument("--sampler-temp", type=float, default=0)
     parser.add_argument("--sampler-top-p", type=float, default=None)
     parser.add_argument("--sampler-top-k", type=int, default=None)
@@ -71,6 +77,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     """
     parser = build_parser()
     args = parser.parse_args(argv)
+
+    if args.max_tokens is not None:
+        if args.max_tokens <= 0:
+            parser.error("--max-tokens must be positive")
+        if args.solution == "tiny_llm" and args.loader == "week1":
+            parser.error("--max-tokens requires --loader week2 or week3 with tiny_llm")
+
+    output_limit = {} if args.max_tokens is None else {"max_tokens": args.max_tokens}
 
     if args.prefetch and (
         args.solution != "tiny_llm"
@@ -209,6 +223,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                         draft_tokenizer,
                         tokenizer,
                         prompt,
+                        **output_limit,
                     )
                 else:
                     simple_generate_with_kv_cache(
@@ -217,13 +232,18 @@ def main(argv: Sequence[str] | None = None) -> int:
                         prompt,
                         sampler=sampler,
                         prefetch=args.prefetch,
+                        **output_limit,
                     )
         else:
             sampler = mlx_lm.sample_utils.make_sampler(
                 args.sampler_temp, top_p=args.sampler_top_p, top_k=args.sampler_top_k
             )
             for resp in stream_generate(
-                tiny_llm_model, tokenizer, prompt, sampler=sampler
+                tiny_llm_model,
+                tokenizer,
+                prompt,
+                sampler=sampler,
+                **output_limit,
             ):
                 print(resp.text, end="", flush=True)
     return 0
