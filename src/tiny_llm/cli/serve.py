@@ -42,6 +42,17 @@ def build_parser() -> argparse.ArgumentParser:
             "and plan pool space for these pages plus one tail per slot (default: off)"
         ),
     )
+    parser.add_argument(
+        "--prefetch",
+        action="store_true",
+        help="allow one asynchronously submitted lookahead decode step (default: off)",
+    )
+    parser.add_argument(
+        "--stream-window",
+        type=int,
+        default=None,
+        help="maximum unacknowledged tokens plus reserved decode steps per request",
+    )
     return parser
 
 
@@ -65,6 +76,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         parser.error(
             "--prefix-cache-pages must be nonnegative and requires --unified-pages when enabled"
         )
+    if args.stream_window is not None and args.stream_window <= 0:
+        parser.error("--stream-window must be a positive integer")
     if args.device != "gpu":
         parser.error("The serving models require --device gpu")
 
@@ -92,6 +105,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             max_seq_len=args.max_seq_len,
             prefill_step=args.prefill_step,
             prefix_cache_pages=args.prefix_cache_pages,
+            prefetch=args.prefetch,
+            stream_window=args.stream_window,
             model_name=model_name,
         ) as engine:
             server = create_http_server(engine, host=args.host, port=args.port)

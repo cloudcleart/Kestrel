@@ -140,6 +140,74 @@ def _make_detokenizer(tokenizer: Any) -> Any:
     return instance
 
 
+def _stop_holdback(text: str, stops: tuple[str, ...]) -> int:
+    """Return length of the trailing suffix that could still complete a stop string."""
+    holdback = 0
+    for seq in stops:
+        limit = min(len(text), len(seq) - 1)
+        for length in range(limit, holdback, -1):
+            if text.endswith(seq[:length]):
+                holdback = length
+                break
+    return holdback
+
+
+def _find_stop_pos(
+    text: str, stops: tuple[str, ...], start: int = 0
+) -> int | None:
+    """Return the earliest match index among stop strings starting at ``start``."""
+    matched: int | None = None
+    for seq in stops:
+        idx = text.find(seq, start)
+        if idx != -1 and (matched is None or idx < matched):
+            matched = idx
+    return matched
+
+
+def _build_sampler_transform(
+    samplers: Sequence[Callable[[mx.array], mx.array] | None],
+    *,
+    grouped: bool = False,
+) -> tuple[
+    list[tuple[int, Callable[[mx.array], mx.array]]],
+    bool,
+    Callable[[mx.array], mx.array],
+]:
+    """Build a device-side sampling transform for active rows."""
+    active = [(i, fn) for i, fn in enumerate(samplers) if fn is not None]
+    all_greedy = grouped and all(fn is greedy for _, fn in active)
+
+    def draw(output: mx.array) -> mx.array:
+        logits = output[:, -1, :]
+        if all_greedy:
+            return greedy(logits)
+        logprobs = logits - mx.logsumexp(logits, axis=-1, keepdims=True)
+        return mx.stack(
+            [
+                fn(logits[i] if grouped and fn is greedy else logprobs[i]).reshape(())
+                for i, fn in active
+            ]
+        )
+
+    return active, all_greedy, draw
+
+
+def _unpack_sampled_ids(
+    ids: mx.array,
+    samplers: Sequence[Callable[[mx.array], mx.array] | None],
+    active: Sequence[tuple[int, Callable[[mx.array], mx.array]]],
+    all_greedy: bool,
+) -> list[int]:
+    """Convert evaluated device token IDs back to a slot-aligned Python list."""
+    results = [0] * len(samplers)
+    sampled = ids.tolist()
+    if all_greedy:
+        return [0 if fn is None else int(sampled[i]) for i, fn in enumerate(samplers)]
+    for (i, _), token in zip(active, sampled, strict=True):
+        results[i] = int(token)
+    return results
+
+
 def _sample_next_tokens(
     model: Any,
     tokens: mx.array,
@@ -163,23 +231,9 @@ def _sample_next_tokens(
     Returns:
         List of length ``B`` containing sampled token IDs (0 for inactive rows).
     """
-    active = [(i, fn) for i, fn in enumerate(samplers) if fn is not None]
+    active, all_greedy, draw = _build_sampler_transform(samplers, grouped=grouped)
     results = [0] * len(samplers)
     unified = uses_unified_pages(model)
-    all_greedy = grouped and all(fn is greedy for _, fn in active)
-
-    def draw(output):
-        """Build active draws without reading any token back to the host."""
-        logits = output[:, -1, :]
-        if all_greedy:
-            return greedy(logits)
-        logprobs = logits - mx.logsumexp(logits, axis=-1, keepdims=True)
-        return mx.stack(
-            [
-                fn(logits[i] if grouped and fn is greedy else logprobs[i]).reshape(())
-                for i, fn in active
-            ]
-        )
 
     if unified and active:
         ids = model(tokens, offsets, kv_cache, logits_to_keep=1, output_transform=draw)
@@ -196,12 +250,36 @@ def _sample_next_tokens(
             return results
         ids = draw(logits)
 
-    sampled = ids.tolist()
-    if all_greedy:
-        return [0 if fn is None else sampled[i] for i, fn in enumerate(samplers)]
-    for (i, _), token in zip(active, sampled, strict=True):
-        results[i] = int(token)
-    return results
+    return _unpack_sampled_ids(ids, samplers, active, all_greedy)
+
+
+@dataclass
+class _InFlightRow:
+    """Versioned slot binding recorded when an async decode step is submitted."""
+
+    slot: int
+    request: _ActiveRequest
+    request_id: str
+    request_gen: int
+    slot_version: int
+
+
+@dataclass
+class _InFlightDecode:
+    """State of one lookahead decode step awaiting GPU completion."""
+
+    step_id: int
+    predecessor_id: int | None
+    rows: list[_InFlightRow]
+    samplers: list[Callable[[mx.array], mx.array] | None]
+    active: list[tuple[int, Callable[[mx.array], mx.array]]]
+    all_greedy: bool
+    grouped: bool
+    async_handle: Any | None
+    ids: mx.array | None
+    logprobs: mx.array | None
+    masked_caches: list[BatchingKvCache]
+    deferred_releases: list[list[Any]]
 
 
 class _ActiveRequest:
@@ -218,8 +296,12 @@ class _ActiveRequest:
         prefill_step: int,
         prefix_cache: PrefixCache | None = None,
         grouped_sampling: bool = False,
+        generation: int = 0,
+        stream_window: int | None = None,
     ):
         self.request_id = request_id
+        self.generation = generation
+        self.stream_window = stream_window
         self.prompt_tokens = mx.array(prompt_tokens, dtype=mx.int32)
         self.prompt_token_count = len(prompt_tokens)
         self.params = params
@@ -246,9 +328,29 @@ class _ActiveRequest:
         self.next_token: int | None = None
         self.is_prefill_done = False
         self.is_done = False
+        self.cancelled = False
+        self.terminated = False
         self.finish_reason: str | None = None
+        self.unacked_tokens = 0
+        self.reserved_steps = 0
+        self.computed_decode_steps = 0
         self._emitted_text = ""
         self._max_stop_len = max((len(s) for s in params.stop), default=0)
+
+    def can_reserve(self) -> bool:
+        """Return whether this request can schedule another decode step."""
+        if self.is_done or self.cancelled or self.terminated:
+            return False
+        if self.offset + 1 >= self.max_seq_len:
+            return False
+        if self.completion_tokens + self.reserved_steps >= self.params.max_tokens:
+            return False
+        if (
+            self.stream_window is not None
+            and self.unacked_tokens + self.reserved_steps >= self.stream_window
+        ):
+            return False
+        return True
 
     def _current_text(self, *, final: bool = False) -> str:
         if final and hasattr(self.detokenizer, "finalize"):
@@ -263,8 +365,17 @@ class _ActiveRequest:
             self.is_done = True
             self.finish_reason = "stop"
             full_text = self._current_text(final=True)
-            delta = full_text[len(self._emitted_text) :]
-            self._emitted_text = full_text
+            search_start = max(0, len(self._emitted_text) - self._max_stop_len + 1)
+            matched_pos = _find_stop_pos(full_text, self.params.stop, search_start)
+            safe_text = (
+                full_text[:matched_pos] if matched_pos is not None else full_text
+            )
+            delta = (
+                safe_text[len(self._emitted_text) :]
+                if len(safe_text) >= len(self._emitted_text)
+                else ""
+            )
+            self._emitted_text = safe_text
             return GenerationChunk(
                 request_id=self.request_id,
                 delta_text=delta,
@@ -274,17 +385,27 @@ class _ActiveRequest:
                 completion_tokens=self.completion_tokens,
             )
 
-        self.completion_tokens += 1
-        self.next_token = token_id
+        if self.offset >= self.max_seq_len:
+            self.is_done = True
+            self.finish_reason = "length"
+            full_text = self._current_text(final=True)
+            delta = full_text[len(self._emitted_text) :]
+            self._emitted_text = full_text
+            return GenerationChunk(
+                request_id=self.request_id,
+                delta_text=delta,
+                token_id=None,
+                finish_reason="length",
+                prompt_tokens=self.prompt_token_count,
+                completion_tokens=self.completion_tokens,
+            )
+
         self.detokenizer.add_token(token_id)
 
-        # Check stop sequences against the full decoded text.
+        # Check stop sequences before confirming token or charging completion usage.
         full_text = self._current_text(final=False)
-        matched_stop_pos: int | None = None
-        for seq in self.params.stop:
-            idx = full_text.find(seq)
-            if idx != -1 and (matched_stop_pos is None or idx < matched_stop_pos):
-                matched_stop_pos = idx
+        search_start = max(0, len(self._emitted_text) - self._max_stop_len + 1)
+        matched_stop_pos = _find_stop_pos(full_text, self.params.stop, search_start)
 
         if matched_stop_pos is not None:
             self.is_done = True
@@ -299,11 +420,14 @@ class _ActiveRequest:
             return GenerationChunk(
                 request_id=self.request_id,
                 delta_text=delta,
-                token_id=token_id,
+                token_id=None,
                 finish_reason="stop",
                 prompt_tokens=self.prompt_token_count,
                 completion_tokens=self.completion_tokens,
             )
+
+        self.completion_tokens += 1
+        self.next_token = token_id
 
         reached_limit = (
             self.completion_tokens >= self.params.max_tokens
@@ -311,8 +435,27 @@ class _ActiveRequest:
         )
         if reached_limit:
             self.is_done = True
-            self.finish_reason = "length"
             full_text = self._current_text(final=True)
+            matched_final = _find_stop_pos(full_text, self.params.stop, search_start)
+            if matched_final is not None:
+                self.completion_tokens -= 1
+                self.finish_reason = "stop"
+                safe_text = full_text[:matched_final]
+                delta = (
+                    safe_text[len(self._emitted_text) :]
+                    if len(safe_text) >= len(self._emitted_text)
+                    else ""
+                )
+                self._emitted_text = safe_text
+                return GenerationChunk(
+                    request_id=self.request_id,
+                    delta_text=delta,
+                    token_id=None,
+                    finish_reason="stop",
+                    prompt_tokens=self.prompt_token_count,
+                    completion_tokens=self.completion_tokens,
+                )
+            self.finish_reason = "length"
             delta = full_text[len(self._emitted_text) :]
             self._emitted_text = full_text
             return GenerationChunk(
@@ -324,10 +467,16 @@ class _ActiveRequest:
                 completion_tokens=self.completion_tokens,
             )
 
-        # Hold back up to (max_stop_len - 1) trailing chars so partial stop
-        # sequences are never streamed prematurely before matching completes.
-        holdback = max(self._max_stop_len - 1, 0)
-        safe_end = max(len(self._emitted_text), len(full_text) - holdback)
+        # Hold back trailing incomplete UTF-8 replacement chars and only the
+        # suffix that can still complete a configured stop string.
+        clean_end = len(full_text)
+        while (
+            clean_end > len(self._emitted_text)
+            and full_text[clean_end - 1] == "\ufffd"
+        ):
+            clean_end -= 1
+        holdback = _stop_holdback(full_text[:clean_end], self.params.stop)
+        safe_end = max(len(self._emitted_text), clean_end - holdback)
         delta = full_text[len(self._emitted_text) : safe_end]
         self._emitted_text = full_text[:safe_end]
         return GenerationChunk(
@@ -357,7 +506,7 @@ class _ActiveRequest:
         self.offset = end
         if end < self.prompt_token_count:
             return None
-        if self.prefix_cache:
+        if self.prefix_cache and not self.cancelled:
             self.prefix_cache.publish(self.kv_cache, self.prompt_ids)
             self.prompt_ids = None
         self.is_prefill_done = True
@@ -390,6 +539,8 @@ class ServingEngine:
         model_name: str = "tiny-llm",
         prefix_cache_pages: int = 0,
         grouped_sampling: bool = False,
+        prefetch: bool = False,
+        stream_window: int | None = None,
     ):
         """
         Initializes a continuous-batching serving engine.
@@ -404,16 +555,25 @@ class ServingEngine:
             grouped_sampling: Evaluate active sampling rows in one device read.
             prefix_cache_pages: Maximum indexed prompt pages. The pool may grow
                 on demand to this budget plus one tail per slot. Zero disables reuse.
+            prefetch: Allow one asynchronously submitted lookahead decode step.
+            stream_window: Maximum unacknowledged tokens plus reserved decode
+                steps per request (``None`` disables backpressure pausing).
             model_name: Identifier reported by API endpoints (e.g. ``/v1/models``).
 
         Raises:
-            ValueError: If ``max_batch_size``, ``max_seq_len``, or ``prefill_step``
-                are not positive integers.
+            ValueError: If ``max_batch_size``, ``max_seq_len``, ``prefill_step``,
+                or ``stream_window`` are invalid.
         """
         if max_batch_size <= 0 or max_seq_len <= 0 or prefill_step <= 0:
             raise ValueError(
                 "max_batch_size, max_seq_len, and prefill_step must be positive"
             )
+        if stream_window is not None and (
+            isinstance(stream_window, bool)
+            or not isinstance(stream_window, int)
+            or stream_window <= 0
+        ):
+            raise ValueError("stream_window must be a positive integer")
         self.prefix_cache = None
         if prefix_cache_pages < 0:
             raise ValueError("prefix_cache_pages must be nonnegative")
@@ -435,13 +595,21 @@ class ServingEngine:
         self.max_seq_len = max_seq_len
         self.prefill_step = prefill_step
         self.grouped_sampling = grouped_sampling
+        self.prefetch = prefetch
+        self.stream_window = stream_window
         self.model_name = model_name
 
         self._lock = threading.Lock()
+        self._state_cond = threading.Condition(self._lock)
         self._next_id = 1
+        self._next_generation = 1
+        self._next_step_id = 1
+        self._last_step_id: int | None = None
         self._queue: deque[tuple[str, list[int], SamplingParams]] = deque()
         self._pending_prefill: _ActiveRequest | None = None
         self._decode_slots: list[_ActiveRequest | None] = [None] * max_batch_size
+        self._slot_versions: list[int] = [0] * max_batch_size
+        self._in_flight_decode: _InFlightDecode | None = None
         self._kv_caches = [
             BatchingKvCache(max_active_requests=max_batch_size, max_seq_len=max_seq_len)
             for _ in range(model.num_hidden_layers)
@@ -507,7 +675,50 @@ class ServingEngine:
             if subscriber is not None:
                 self._subscribers[request_id] = subscriber
             self._queue.append((request_id, list(prompt_tokens), params))
+            self._state_cond.notify_all()
             return request_id
+
+    def ack(self, request_id: str, count: int = 1) -> None:
+        """
+        Acknowledges downstream delivery of ``count`` tokens for backpressure credit.
+
+        Args:
+            request_id: Identifier of the request whose chunks were consumed.
+            count: Number of delivered tokens to acknowledge.
+        """
+        if count <= 0:
+            raise ValueError("count must be positive")
+        with self._lock:
+            if (
+                self._pending_prefill is not None
+                and self._pending_prefill.request_id == request_id
+            ):
+                self._pending_prefill.unacked_tokens = max(
+                    0, self._pending_prefill.unacked_tokens - count
+                )
+                self._state_cond.notify_all()
+                return
+            for req in self._decode_slots:
+                if req is not None and req.request_id == request_id:
+                    req.unacked_tokens = max(0, req.unacked_tokens - count)
+                    self._state_cond.notify_all()
+                    return
+
+    def _invalidate_in_flight_request(self, req: _ActiveRequest) -> bool:
+        """Mark an active request invalid in any in-flight decode step.
+
+        Returns True when the request was part of the in-flight step and
+        requires deferred release on non-unified models.
+        """
+        inflight = self._in_flight_decode
+        if inflight is None:
+            return False
+        matched = any(row.request is req for row in inflight.rows)
+        if not matched:
+            return False
+        if inflight.async_handle is not None:
+            inflight.async_handle.mark_invalid(req.kv_cache[0]._request)
+        return True
 
     def cancel(self, request_id: str) -> bool:
         """
@@ -532,16 +743,36 @@ class ServingEngine:
                 and self._pending_prefill is not None
                 and self._pending_prefill.request_id == request_id
             ):
-                self._pending_prefill.release()
+                req = self._pending_prefill
+                req.cancelled = True
+                req.terminated = True
+                req.finish_reason = "cancelled"
+                req.release()
                 self._pending_prefill = None
                 cancelled = True
 
             if not cancelled:
                 for slot, req in enumerate(self._decode_slots):
                     if req is not None and req.request_id == request_id:
-                        for layer_cache in self._kv_caches:
-                            layer_cache.remove_request(slot)
+                        req.cancelled = True
+                        req.terminated = True
+                        req.finish_reason = "cancelled"
                         self._decode_slots[slot] = None
+                        self._slot_versions[slot] += 1
+                        in_flight = self._invalidate_in_flight_request(req)
+                        if (
+                            in_flight
+                            and self._in_flight_decode is not None
+                            and self._in_flight_decode.async_handle is None
+                        ):
+                            for layer_cache in self._kv_caches:
+                                layer_cache.kv_caches[slot] = None
+                            self._in_flight_decode.deferred_releases.append(
+                                req.kv_cache
+                            )
+                        else:
+                            for layer_cache in self._kv_caches:
+                                layer_cache.remove_request(slot)
                         cancelled = True
                         break
 
@@ -550,11 +781,12 @@ class ServingEngine:
                 sub = self._subscribers.get(request_id)
                 if sub is not None:
                     sub.put(None)
+                self._state_cond.notify_all()
             return cancelled
 
     def has_pending_work(self) -> bool:
         """
-        Returns True if any request is queued, prefilling, or actively decoding.
+        Returns True if any request is queued, prefilling, decoding, or in flight.
 
         Returns:
             Boolean indicating whether ``step()`` still has work to advance.
@@ -563,8 +795,217 @@ class ServingEngine:
             return (
                 bool(self._queue)
                 or self._pending_prefill is not None
+                or self._in_flight_decode is not None
                 or any(req is not None for req in self._decode_slots)
             )
+
+    def _has_runnable_work_locked(self) -> bool:
+        if self._in_flight_decode is not None:
+            return True
+        if self._pending_prefill is None and self._queue:
+            return True
+        if self._pending_prefill is not None:
+            if not self._pending_prefill.is_prefill_done:
+                return True
+            if self._pending_prefill.is_done or None in self._decode_slots:
+                return True
+        return any(
+            req is not None and req.can_reserve() for req in self._decode_slots
+        )
+
+    def has_runnable_work(self) -> bool:
+        """Returns True if at least one request can make forward progress right now."""
+        with self._lock:
+            return self._has_runnable_work_locked()
+
+    def _masked_kv_caches(self, runnable_slots: set[int]) -> list[BatchingKvCache]:
+        """Return per-layer BatchingKvCache views containing only runnable slots."""
+        masked: list[BatchingKvCache] = []
+        for layer_cache in self._kv_caches:
+            view = BatchingKvCache(
+                max_active_requests=self.max_batch_size,
+                max_seq_len=self.max_seq_len,
+            )
+            view.HD = layer_cache.HD
+            view.kv_caches = [
+                cache if slot in runnable_slots else None
+                for slot, cache in enumerate(layer_cache.kv_caches)
+            ]
+            masked.append(view)
+        return masked
+
+    def _promote_pending_prefill_locked(self) -> None:
+        req = self._pending_prefill
+        if req is None or not req.is_prefill_done:
+            return
+        if req.is_done or req.cancelled:
+            req.terminated = True
+            req.release()
+            self._known_ids.discard(req.request_id)
+            self._pending_prefill = None
+        elif None in self._decode_slots:
+            slot = self._decode_slots.index(None)
+            for layer_cache, req_cache in zip(self._kv_caches, req.kv_cache):
+                layer_cache.add_request(req_cache, slot)
+            self._decode_slots[slot] = req
+            self._slot_versions[slot] += 1
+            self._pending_prefill = None
+
+    def _submit_decode_locked(
+        self, runnable: list[tuple[int, _ActiveRequest]]
+    ) -> _InFlightDecode:
+        """Submit one asynchronous lookahead decode step for runnable slots."""
+        step_id = self._next_step_id
+        self._next_step_id += 1
+        predecessor_id = self._last_step_id
+        self._last_step_id = step_id
+
+        runnable_slots = {slot for slot, _ in runnable}
+        rows = [
+            _InFlightRow(
+                slot=slot,
+                request=req,
+                request_id=req.request_id,
+                request_gen=req.generation,
+                slot_version=self._slot_versions[slot],
+            )
+            for slot, req in runnable
+        ]
+        next_tokens = [
+            0
+            if slot not in runnable_slots or req is None or req.next_token is None
+            else req.next_token
+            for slot, req in enumerate(self._decode_slots)
+        ]
+        offsets = [
+            0 if slot not in runnable_slots or req is None else req.offset
+            for slot, req in enumerate(self._decode_slots)
+        ]
+        samplers = [
+            None if slot not in runnable_slots or req is None else req.sampler
+            for slot, req in enumerate(self._decode_slots)
+        ]
+        masked_caches = self._masked_kv_caches(runnable_slots)
+        token_batch = mx.array(next_tokens, dtype=mx.int32).reshape(-1, 1)
+        active, all_greedy, draw = _build_sampler_transform(
+            samplers, grouped=self.grouped_sampling
+        )
+
+        async_handle = None
+        ids = None
+        logprobs = None
+        if uses_unified_pages(self.model):
+            async_handle = self.model.page_coordinator.submit_async(
+                self.model._forward,
+                token_batch,
+                offsets,
+                masked_caches,
+                1,
+                draw,
+            )
+        else:
+            logits = self.model(
+                token_batch, offsets, masked_caches, logits_to_keep=1
+            )
+            if self.grouped_sampling:
+                ids = draw(logits)
+                mx.async_eval(ids)
+            else:
+                last = logits[:, -1, :]
+                logprobs = last - mx.logsumexp(last, axis=-1, keepdims=True)
+                mx.async_eval(logprobs)
+
+        for _, req in runnable:
+            req.reserved_steps += 1
+            req.computed_decode_steps += 1
+
+        return _InFlightDecode(
+            step_id=step_id,
+            predecessor_id=predecessor_id,
+            rows=rows,
+            samplers=samplers,
+            active=active,
+            all_greedy=all_greedy,
+            grouped=self.grouped_sampling,
+            async_handle=async_handle,
+            ids=ids,
+            logprobs=logprobs,
+            masked_caches=masked_caches,
+            deferred_releases=[],
+        )
+
+    def _complete_in_flight_locked(self) -> list[GenerationChunk]:
+        """Drain the in-flight decode step, commit valid rows, and discard stale ones."""
+        inflight = self._in_flight_decode
+        if inflight is None:
+            return []
+        self._in_flight_decode = None
+
+        valid_rows: list[_InFlightRow] = []
+        valid_unified_requests = set()
+        for row in inflight.rows:
+            current = self._decode_slots[row.slot]
+            still_valid = (
+                current is row.request
+                and not row.request.cancelled
+                and not row.request.terminated
+                and row.request.generation == row.request_gen
+                and self._slot_versions[row.slot] == row.slot_version
+            )
+            if still_valid:
+                valid_rows.append(row)
+                if inflight.async_handle is not None:
+                    valid_unified_requests.add(row.request.kv_cache[0]._request)
+
+        try:
+            if inflight.async_handle is not None:
+                raw_ids = inflight.async_handle.complete(
+                    valid_requests=valid_unified_requests
+                )
+                sampled_ids = _unpack_sampled_ids(
+                    raw_ids, inflight.samplers, inflight.active, inflight.all_greedy
+                )
+            elif inflight.ids is not None:
+                mx.eval(inflight.ids)
+                sampled_ids = _unpack_sampled_ids(
+                    inflight.ids,
+                    inflight.samplers,
+                    inflight.active,
+                    inflight.all_greedy,
+                )
+            else:
+                sampled_ids = [0] * len(inflight.samplers)
+                if inflight.logprobs is not None:
+                    mx.eval(inflight.logprobs)
+                    for i, fn in inflight.active:
+                        sampled_ids[i] = int(fn(inflight.logprobs[i]).item())
+        finally:
+            for row in inflight.rows:
+                row.request.reserved_steps = max(0, row.request.reserved_steps - 1)
+            for layer_cache, view in zip(self._kv_caches, inflight.masked_caches):
+                if view.HD is not None:
+                    layer_cache.HD = view.HD
+            for caches in inflight.deferred_releases:
+                for cache in caches:
+                    release = getattr(cache, "release", None)
+                    if release is not None:
+                        release()
+
+        emitted: list[GenerationChunk] = []
+        for row in valid_rows:
+            req = row.request
+            chunk = req._consume_token(sampled_ids[row.slot], update_offset=True)
+            emitted.append(chunk)
+            if req.is_done:
+                req.terminated = True
+                for layer_cache in self._kv_caches:
+                    layer_cache.remove_request(row.slot)
+                self._decode_slots[row.slot] = None
+                self._slot_versions[row.slot] += 1
+                self._known_ids.discard(req.request_id)
+            elif req.stream_window is not None:
+                req.unacked_tokens += 1
+        return emitted
 
     def step(self) -> list[GenerationChunk]:
         """
@@ -575,9 +1016,21 @@ class ServingEngine:
         """
         emitted: list[GenerationChunk] = []
         with self._lock:
+            # 0. When all in-flight decode rows are still valid, drain them first
+            #    so decode tokens are not delayed behind a prefill chunk and
+            #    staged KV buffer handles are released before any pool growth.
+            if self._in_flight_decode is not None and not any(
+                row.request.cancelled or row.request.terminated
+                for row in self._in_flight_decode.rows
+            ):
+                emitted.extend(self._complete_in_flight_locked())
+                self._promote_pending_prefill_locked()
+
             # 1. Admit the next queued request if no prefill is currently in flight.
             if self._pending_prefill is None and self._queue:
                 request_id, prompt_tokens, params = self._queue.popleft()
+                gen = self._next_generation
+                self._next_generation += 1
                 self._pending_prefill = _ActiveRequest(
                     request_id=request_id,
                     prompt_tokens=prompt_tokens,
@@ -588,6 +1041,8 @@ class ServingEngine:
                     prefill_step=self.prefill_step,
                     prefix_cache=self.prefix_cache,
                     grouped_sampling=self.grouped_sampling,
+                    generation=gen,
+                    stream_window=self.stream_window,
                 )
 
             # 2. Advance chunked prefill by one chunk and move completed prefills into a decode slot.
@@ -597,56 +1052,89 @@ class ServingEngine:
                     chunk = req.prefill_chunk(self.model)
                     if chunk is not None:
                         emitted.append(chunk)
-                if req.is_prefill_done:
-                    if req.is_done:
-                        req.release()
-                        self._known_ids.discard(req.request_id)
-                        self._pending_prefill = None
-                    elif None in self._decode_slots:
-                        slot = self._decode_slots.index(None)
-                        for layer_cache, req_cache in zip(
-                            self._kv_caches, req.kv_cache
-                        ):
-                            layer_cache.add_request(req_cache, slot)
-                        self._decode_slots[slot] = req
-                        self._pending_prefill = None
+                        if not req.is_done and req.stream_window is not None:
+                            req.unacked_tokens += 1
+                self._promote_pending_prefill_locked()
 
-            # 3. Run one batched decode step across all active decode slots.
-            if any(req is not None for req in self._decode_slots):
-                next_tokens = [
-                    0 if req is None or req.next_token is None else req.next_token
-                    for req in self._decode_slots
-                ]
-                offsets = [
-                    0 if req is None else req.offset for req in self._decode_slots
-                ]
-                samplers = [
-                    None if req is None else req.sampler for req in self._decode_slots
-                ]
-                token_batch = mx.array(next_tokens, dtype=mx.int32).reshape(-1, 1)
-                sampled_ids = _sample_next_tokens(
-                    self.model,
-                    token_batch,
-                    offsets,
-                    self._kv_caches,
-                    samplers,
-                    grouped=self.grouped_sampling,
-                )
-                for slot, req in enumerate(self._decode_slots):
-                    if req is None:
-                        continue
-                    chunk = req._consume_token(sampled_ids[slot], update_offset=True)
-                    emitted.append(chunk)
-                    if req.is_done:
-                        for layer_cache in self._kv_caches:
-                            layer_cache.remove_request(slot)
-                        self._decode_slots[slot] = None
-                        self._known_ids.discard(req.request_id)
+            # 3. Complete any previously submitted lookahead decode step before issuing the next.
+            if self._in_flight_decode is not None:
+                emitted.extend(self._complete_in_flight_locked())
+                self._promote_pending_prefill_locked()
+
+            # 4. Run or submit one batched decode step across all runnable decode slots.
+            runnable = [
+                (slot, req)
+                for slot, req in enumerate(self._decode_slots)
+                if req is not None and req.can_reserve()
+            ]
+            if runnable:
+                if self.prefetch:
+                    self._in_flight_decode = self._submit_decode_locked(runnable)
+                else:
+                    runnable_slots = {slot for slot, _ in runnable}
+                    all_active_runnable = all(
+                        req is None or slot in runnable_slots
+                        for slot, req in enumerate(self._decode_slots)
+                    )
+                    next_tokens = [
+                        0
+                        if slot not in runnable_slots
+                        or req is None
+                        or req.next_token is None
+                        else req.next_token
+                        for slot, req in enumerate(self._decode_slots)
+                    ]
+                    offsets = [
+                        0 if slot not in runnable_slots or req is None else req.offset
+                        for slot, req in enumerate(self._decode_slots)
+                    ]
+                    samplers = [
+                        None
+                        if slot not in runnable_slots or req is None
+                        else req.sampler
+                        for slot, req in enumerate(self._decode_slots)
+                    ]
+                    kv_target = (
+                        self._kv_caches
+                        if all_active_runnable
+                        else self._masked_kv_caches(runnable_slots)
+                    )
+                    token_batch = mx.array(next_tokens, dtype=mx.int32).reshape(-1, 1)
+                    sampled_ids = _sample_next_tokens(
+                        self.model,
+                        token_batch,
+                        offsets,
+                        kv_target,
+                        samplers,
+                        grouped=self.grouped_sampling,
+                    )
+                    if kv_target is not self._kv_caches:
+                        for layer_cache, view in zip(self._kv_caches, kv_target):
+                            if view.HD is not None:
+                                layer_cache.HD = view.HD
+                    for slot, req in runnable:
+                        req.computed_decode_steps += 1
+                        chunk = req._consume_token(
+                            sampled_ids[slot], update_offset=True
+                        )
+                        emitted.append(chunk)
+                        if req.is_done:
+                            req.terminated = True
+                            for layer_cache in self._kv_caches:
+                                layer_cache.remove_request(slot)
+                            self._decode_slots[slot] = None
+                            self._slot_versions[slot] += 1
+                            self._known_ids.discard(req.request_id)
+                        elif req.stream_window is not None:
+                            req.unacked_tokens += 1
+                    self._promote_pending_prefill_locked()
 
             for chunk in emitted:
                 sub = self._subscribers.get(chunk.request_id)
                 if sub is not None:
                     sub.put(chunk)
+            if emitted:
+                self._state_cond.notify_all()
 
         return emitted
 
@@ -694,11 +1182,17 @@ class ServingEngine:
                     if item.finish_reason is not None:
                         finished = True
                         break
+                    if self.stream_window is not None:
+                        self.ack(req_id)
                 if finished:
                     break
                 if not got_any:
-                    if self.has_pending_work():
+                    if self.has_runnable_work():
                         self.step()
+                    elif self.has_pending_work():
+                        with self._lock:
+                            if sub_queue.empty() and not self._has_runnable_work_locked():
+                                self._state_cond.wait(timeout=0.01)
                     elif sub_queue.empty():
                         # A peer thread holding _lock always enqueues chunks before
                         # clearing pending work, so an empty queue here means done.
@@ -812,20 +1306,42 @@ class ServingEngine:
 
     def close(self) -> None:
         """
-        Releases all pending and active KV caches and clears queued requests.
+        Cancels queued and active requests, drains GPU work, and frees all KV caches.
         """
         with self._lock:
             self._queue.clear()
             if self._pending_prefill is not None:
+                self._pending_prefill.cancelled = True
+                self._pending_prefill.terminated = True
                 self._pending_prefill.release()
                 self._pending_prefill = None
-            for slot in range(self.max_batch_size):
-                for layer_cache in self._kv_caches:
-                    layer_cache.remove_request(slot)
-                self._decode_slots[slot] = None
+            for slot, req in enumerate(self._decode_slots):
+                if req is not None:
+                    req.cancelled = True
+                    req.terminated = True
+                    self._decode_slots[slot] = None
+                    self._slot_versions[slot] += 1
+                    in_flight = self._invalidate_in_flight_request(req)
+                    if (
+                        in_flight
+                        and self._in_flight_decode is not None
+                        and self._in_flight_decode.async_handle is None
+                    ):
+                        for layer_cache in self._kv_caches:
+                            layer_cache.kv_caches[slot] = None
+                        self._in_flight_decode.deferred_releases.append(req.kv_cache)
+                    else:
+                        for layer_cache in self._kv_caches:
+                            layer_cache.remove_request(slot)
+                else:
+                    for layer_cache in self._kv_caches:
+                        layer_cache.remove_request(slot)
+            if self._in_flight_decode is not None:
+                self._complete_in_flight_locked()
             if self.prefix_cache:
                 self.prefix_cache.clear()
             self._known_ids.clear()
             for sub in self._subscribers.values():
                 sub.put(None)
             self._subscribers.clear()
+            self._state_cond.notify_all()

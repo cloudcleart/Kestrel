@@ -36,6 +36,7 @@ class _Page:
         owner = self.cache.owner
         del owner.idle_prefixes[self]
         del self.cache.pages[self.parent, self.tokens]
+        owner.prefix_pages.discard(self)
         self.lease.drop(owner, owner.pools[0])
         if self.parent is not None:
             self.parent.children -= 1
@@ -133,6 +134,7 @@ class PrefixCache:
                 index = request.page_ids[start // self.size]
                 page = _Page(self, parent, block, request._leases[index])
                 self.pages[key] = page
+                self.owner.prefix_pages.add(page)
                 if parent is not None:
                     parent.children += 1
                 request._leases[index] = page.pin()
@@ -140,8 +142,10 @@ class PrefixCache:
                 parent = page
 
     def _evict_one(self):
-        for page in self.owner.idle_prefixes:
-            if page.cache is self:
+        for page in list(self.owner.idle_prefixes):
+            if page.cache is self and not self.owner.in_flight_refs.get(
+                page.lease.page, 0
+            ):
                 page.evict()
                 return True
         return False

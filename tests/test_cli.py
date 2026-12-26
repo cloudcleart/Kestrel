@@ -83,3 +83,17 @@ def test_prefix_cache_is_opt_in_and_requires_unified_pages():
         serve_cli.main(["--prefix-cache-pages", "16"])
     with pytest.raises(SystemExit):
         serve_cli.main(["--unified-pages", "--prefix-cache-pages", "-1"])
+
+
+def test_serve_prefetch_and_stream_window_flags():
+    parser = serve_cli.build_parser()
+    defaults = parser.parse_args([])
+    assert defaults.prefetch is False
+    assert defaults.stream_window is None
+    args = parser.parse_args(["--prefetch", "--stream-window", "2"])
+    assert args.prefetch is True
+    assert args.stream_window == 2
+    with pytest.raises(SystemExit):
+        serve_cli.main(["--stream-window", "0"])
+    with pytest.raises(SystemExit):
+        serve_cli.main(["--stream-window", "-2"])

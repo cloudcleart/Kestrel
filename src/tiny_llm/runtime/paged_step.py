@@ -31,8 +31,59 @@ class PageCoordinator:
         self.active = None
         self.failed = False
         self.idle_prefixes = {}
+        self.prefix_pages = set()
+        self.in_flight_refs = {}
+        self.pending_drops = {}
         self.batch_key = None
         self.batch_table = None
+
+    def _pin_pages(self, pages):
+        """Increment GPU in-flight references for each physical page."""
+        for page in pages:
+            self.in_flight_refs[page] = self.in_flight_refs.get(page, 0) + 1
+
+    def _unpin_pages(self, pages):
+        """Decrement GPU in-flight references and reclaim pending drops at zero."""
+        for page in pages:
+            remaining = self.in_flight_refs.get(page, 0) - 1
+            if remaining > 0:
+                self.in_flight_refs[page] = remaining
+            else:
+                self.in_flight_refs.pop(page, None)
+                pending = self.pending_drops.pop(page, None)
+                if pending is not None:
+                    _, pool = pending
+                    pool.free_page(page)
+
+    def page_stats(self) -> dict[str, int]:
+        """Return logical page accounting across active, pending, cached, and free."""
+        with self.lock:
+            primary = self.pools[0]
+            total_pages = max(primary.capacity, primary.num_pages)
+            used = primary.used_page_ids
+            prefix_by_page = {
+                p.lease.page: p for p in self.prefix_pages if p.lease.page in used
+            }
+            active = pending = cached = 0
+            for page in used:
+                if page in self.pending_drops:
+                    pending += 1
+                elif page in prefix_by_page and prefix_by_page[page].readers == 0:
+                    if self.in_flight_refs.get(page, 0) > 0:
+                        pending += 1
+                    else:
+                        cached += 1
+                else:
+                    active += 1
+            free_pages = total_pages - len(used)
+            return {
+                "total_pages": total_pages,
+                "active_pages": active,
+                "pending_pages": pending,
+                "cached_pages": cached,
+                "free_pages": free_pages,
+                "in_flight_refs": sum(self.in_flight_refs.values()),
+            }
 
     def create_cache(self):
         """Return layer views of a single logical request."""
@@ -84,6 +135,57 @@ class PageCoordinator:
                 if step is not None:
                     step.layers.clear()
                 self.active = None
+
+    def submit_async(
+        self, forward, inputs, offset, caches, logits_to_keep, output_transform=None
+    ):
+        """Build and asynchronously schedule one KV step, deferring commit."""
+        with self.lock:
+            if self.failed:
+                raise RuntimeError("KV device failure: rebuild the model's page pools")
+            if self.active is not None:
+                raise RuntimeError("Nested KV transaction")
+            self.active = next(self.steps)
+            step = None
+            pinned = []
+            reserved = False
+            try:
+                step = _Step(self, caches, inputs.shape, offset)
+                logits = forward(inputs, offset, step.layers, logits_to_keep)
+                if not all(layer.written for layer in step.layers):
+                    raise RuntimeError("Missing KV layer update")
+                result = (
+                    logits if output_transform is None else output_transform(logits)
+                )
+                buffers = [x for layer in step.layers for x in layer.buffers()]
+                pinned_set = set()
+                for _, request in step.active:
+                    pinned_set.update(request.page_ids)
+                if not step.tail:
+                    pinned_set.update(step.leases.keys())
+                pinned = list(pinned_set)
+                self._pin_pages(pinned)
+                step.publish_storage()
+                reserved = True
+                mx.async_eval(result, *buffers)
+            except BaseException:
+                if step is not None:
+                    try:
+                        mx.synchronize()
+                    except BaseException:
+                        self.failed = True
+                        raise
+                    if reserved and not step.tail:
+                        for lease in step.leases.values():
+                            lease.drop(self, self.pools[0])
+                    if pinned:
+                        self._unpin_pages(pinned)
+                raise
+            finally:
+                if step is not None:
+                    step.layers.clear()
+                self.active = None
+            return AsyncStepHandle(self, step, result, buffers, pinned)
 
 
 class _Request(TinyKvPagedCache):
@@ -187,7 +289,62 @@ class _Lease:
     def drop(self, owner, pool):
         if self.live and owner.generations.get(self.page) == self.generation:
             self.live = False
-            pool.free_page(self.page)
+            if owner.in_flight_refs.get(self.page, 0) > 0:
+                owner.pending_drops[self.page] = (self, pool)
+            else:
+                pool.free_page(self.page)
+
+
+class AsyncStepHandle:
+    """Handle for one asynchronously submitted paged KV step."""
+
+    def __init__(self, owner, step, result, buffers, pinned_pages):
+        self.owner = owner
+        self.step = step
+        self.result = result
+        self.buffers = buffers
+        self.pinned_pages = pinned_pages
+        self.invalidated = set()
+        self.completed = False
+
+    def mark_invalid(self, request) -> None:
+        """Invalidate one row while GPU work is still in flight."""
+        with self.owner.lock:
+            if self.completed:
+                return
+            self.invalidated.add(request)
+            if not self.step.tail:
+                for row_req, ids, _, _ in self.step.rows:
+                    if row_req is request:
+                        for page in ids[len(row_req.page_ids) :]:
+                            lease = self.step.leases.get(page)
+                            if lease is not None:
+                                lease.drop(self.owner, self.owner.pools[0])
+
+    def complete(self, valid_requests=None):
+        """Wait for GPU completion, commit valid rows, and reclaim pending pages."""
+        with self.owner.lock:
+            if self.completed:
+                return self.result
+        try:
+            mx.eval(self.result, *self.buffers)
+        except BaseException:
+            with self.owner.lock:
+                self.owner.failed = True
+                if not self.step.tail:
+                    for lease in self.step.leases.values():
+                        lease.drop(self.owner, self.owner.pools[0])
+                self.owner._unpin_pages(self.pinned_pages)
+                self.buffers = []
+                self.completed = True
+            raise
+        with self.owner.lock:
+            if not self.completed:
+                self.step.commit_selected(self.invalidated, valid_requests)
+                self.owner._unpin_pages(self.pinned_pages)
+                self.buffers = []
+                self.completed = True
+            return self.result
 
 
 class _Step:
@@ -304,7 +461,17 @@ class _Step:
             while (
                 owner.idle_prefixes and len(primary.used_page_ids) + needed > threshold
             ):
-                next(iter(owner.idle_prefixes)).evict()
+                victim = next(
+                    (
+                        p
+                        for p in owner.idle_prefixes
+                        if not owner.in_flight_refs.get(p.lease.page, 0)
+                    ),
+                    None,
+                )
+                if victim is None:
+                    break
+                victim.evict()
         allocator = copy(primary)
         allocator.max_pages = limit
         allocator.used_page_ids = primary.used_page_ids.copy()
@@ -388,6 +555,61 @@ class _Step:
                 table[slot][: len(ids)] = ids
             return mx.array(table, dtype=mx.int32)
         return self.owner.batch_table
+
+    def publish_storage(self):
+        """Publish physical storage/allocations for an async step before GPU drain."""
+        if self.batched:
+            self.owner.batch_key = self.batch_key
+            self.owner.batch_table = self.table
+            for cache, layer in zip(self.caches, self.layers, strict=True):
+                cache.HD = layer.hd
+                cache.last_batch_bytes = 0
+        if self.tail:
+            for layer in self.layers:
+                layer.pool._key_pages, layer.pool._value_pages = layer.buffers()
+            return
+        for page, lease in self.leases.items():
+            self.owner.generations[page] = lease.generation
+        for i, layer in enumerate(self.layers):
+            self.owner.pools[i]._restore_state(
+                layer.pool._snapshot_state(share_allocator=True)
+            )
+
+    def commit_selected(self, invalidated, valid_requests=None):
+        """Commit logical metadata only for valid rows; drop leases for invalid rows."""
+        any_invalid = False
+        if self.tail:
+            for _, request in self.active:
+                if request in invalidated or (
+                    valid_requests is not None and request not in valid_requests
+                ):
+                    any_invalid = True
+                    continue
+                request.page_lens[-1] += 1
+                request.offset += 1
+            if any_invalid and self.batched:
+                self.owner.batch_key = None
+            return
+        for request, ids, lens, end in self.rows:
+            if request in invalidated or (
+                valid_requests is not None and request not in valid_requests
+            ):
+                any_invalid = True
+                for page in ids[len(request.page_ids) :]:
+                    lease = self.leases.get(page)
+                    if lease is not None:
+                        lease.drop(self.owner, self.owner.pools[0])
+                continue
+            for page in ids[len(request.page_ids) :]:
+                request._leases[page] = self.leases[page]
+            request.page_ids = ids
+            request.page_lens = lens
+            request.offset = end
+            if not self.batched:
+                request._cached_block_table = self.table
+                request._cached_block_table_key = (tuple(ids), len(ids))
+        if any_invalid and self.batched:
+            self.owner.batch_key = None
 
     def commit(self):
         """Publish staged writes and logical positions after device completion."""
