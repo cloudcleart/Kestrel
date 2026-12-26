@@ -262,6 +262,61 @@ def decode_attention_custom(
     return result.reshape(query.shape)
 
 
+class StepPageTable:
+    """Bind immutable metadata to one coordinated forward pass."""
+
+    def __init__(self, table, lengths, page_size, query_length):
+        self.table = table
+        self.lengths = lengths
+        self.page_size = page_size
+        self.query_length = query_length
+        self._checked_pages = None
+
+    def attend(self, query, keys, values, table, lengths, page_size, *, scale, mask):
+        """Apply attention with this step's shared validation state."""
+        return paged_attention(
+            query, keys, values, table, lengths, page_size, scale, mask, _step=self
+        )
+
+    def validate(self, table, lengths, page_size, query_length, pages):
+        """Reuse a successful content check only for the same physical bounds."""
+        if (
+            table is not self.table
+            or lengths is not self.lengths
+            or page_size != self.page_size
+            or query_length != self.query_length
+        ):
+            raise ValueError("Inconsistent page metadata across layers")
+        if self._checked_pages is None:
+            _validate_page_table(table, lengths, page_size, query_length, pages)
+            self._checked_pages = pages
+        elif pages != self._checked_pages:
+            raise ValueError("Inconsistent physical page count across layers")
+
+
+def _validate_page_table(block_table, context_lens, page_size, L, P):
+    """Check live page bounds, uniqueness, padding and sequence lengths."""
+    # Validate the small metadata arrays before dispatch to prevent out-of-bounds page reads.
+    # tolist synchronizes metadata only; it neither transfers nor reconstructs K/V.
+    # Validate page tables before L so other argument errors do not hide corrupt metadata.
+    lengths = context_lens.tolist()
+    for length, row in zip(lengths, block_table.tolist()):
+        if length < 0:
+            raise ValueError("context lengths must be nonnegative")
+        live_pages = (length + page_size - 1) // page_size
+        if live_pages > len(row):
+            raise ValueError("context length is not covered by block_table")
+        live = row[:live_pages]
+        if any(page < 0 or page >= P for page in live):
+            raise ValueError("live page is outside physical page storage")
+        if len(set(live)) != len(live):
+            raise ValueError("live pages are aliased within a request")
+        if any(page != -1 for page in row[live_pages:]):
+            raise ValueError("unused block_table entries must use the -1 sentinel")
+    if any(0 < length < L for length in lengths):
+        raise ValueError("context length must be zero or at least query length")
+
+
 def paged_attention(
     query: mx.array,
     key_pages: mx.array,
@@ -271,6 +326,8 @@ def paged_attention(
     page_size: int,
     scale: float | None = None,
     mask: mx.array | str | None = None,
+    *,
+    _step: StepPageTable | None = None,
 ) -> mx.array:
     """
     Computes grouped-query attention directly over physical KV-cache pages.
@@ -286,6 +343,7 @@ def paged_attention(
         page_size: Number of token slots stored per physical page.
         scale: Optional logit scale factor. Defaults to 1 / sqrt(D).
         mask: Either None or "causal" (explicit dense masks are not supported).
+        _step: Internal validation state scoped to one coordinated forward.
 
     Returns:
         Attention output tensor with the same shape and dtype as query.
@@ -321,25 +379,10 @@ def paged_attention(
     if mask is not None and not (isinstance(mask, str) and mask == "causal"):
         raise ValueError('paged attention supports only None or "causal" masks')
 
-    # Validate the small metadata arrays before dispatch to prevent out-of-bounds page reads.
-    # tolist synchronizes metadata only; it neither transfers nor reconstructs K/V.
-    # Validate page tables before L so other argument errors do not hide corrupt metadata.
-    lengths = context_lens.tolist()
-    for length, row in zip(lengths, block_table.tolist()):
-        if length < 0:
-            raise ValueError("context lengths must be nonnegative")
-        live_pages = (length + page_size - 1) // page_size
-        if live_pages > len(row):
-            raise ValueError("context length is not covered by block_table")
-        live = row[:live_pages]
-        if any(page < 0 or page >= P for page in live):
-            raise ValueError("live page is outside physical page storage")
-        if len(set(live)) != len(live):
-            raise ValueError("live pages are aliased within a request")
-        if any(page != -1 for page in row[live_pages:]):
-            raise ValueError("unused block_table entries must use the -1 sentinel")
-    if any(0 < length < L for length in lengths):
-        raise ValueError("context length must be zero or at least query length")
+    if _step is None:
+        _validate_page_table(block_table, context_lens, page_size, L, P)
+    else:
+        _step.validate(block_table, context_lens, page_size, L, P)
 
     # Transposed Q and pool slices may be views; the extension requires contiguous buffers.
     # Normalize physical buffer layouts without gathering logical K/V for each request.

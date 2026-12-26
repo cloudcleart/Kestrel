@@ -7,6 +7,7 @@ import pytest
 from tiny_llm.cli import agent as agent_cli
 from tiny_llm.cli import batch as batch_cli
 from tiny_llm.cli import generate as generate_cli
+from tiny_llm.cli import serve as serve_cli
 
 
 def test_generate_cli_parser_defaults_and_flags():
@@ -59,3 +60,15 @@ def test_generate_cli_output_limit():
     assert generate_cli.build_parser().parse_args([]).max_tokens is None
     with pytest.raises(SystemExit):
         generate_cli.main(["--loader", "week3", "--max-tokens", "0"])
+
+
+@pytest.mark.parametrize("cli", [generate_cli, batch_cli, serve_cli])
+def test_unified_pages_requires_week3(cli):
+    assert (
+        cli.build_parser()
+        .parse_args(["--loader", "week3", "--unified-pages"])
+        .unified_pages
+    )
+    assert not cli.build_parser().parse_args([]).unified_pages
+    with pytest.raises(SystemExit):
+        cli.main(["--loader", "week2", "--unified-pages"])

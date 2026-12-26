@@ -11,6 +11,7 @@ from typing import Any
 
 import mlx.core as mx
 
+from ..runtime.paged_step import uses_unified_pages
 from ..runtime.sampler import greedy, make_sampler
 from .batch_kv_cache import BatchingKvCache
 
@@ -161,28 +162,43 @@ def _sample_next_tokens(
     Returns:
         List of length ``B`` containing sampled token IDs (0 for inactive rows).
     """
-    logits = model(tokens, offsets, kv_cache, logits_to_keep=1)
-    logits = logits[:, -1, :]
     active = [(i, fn) for i, fn in enumerate(samplers) if fn is not None]
     results = [0] * len(samplers)
-    if not active:
-        return results
+    unified = uses_unified_pages(model)
+    all_greedy = grouped and all(fn is greedy for _, fn in active)
 
-    if grouped and all(fn is greedy for _, fn in active):
-        ids = greedy(logits).tolist()
-        return [0 if fn is None else ids[i] for i, fn in enumerate(samplers)]
+    def draw(output):
+        """Build active draws without reading any token back to the host."""
+        logits = output[:, -1, :]
+        if all_greedy:
+            return greedy(logits)
+        logprobs = logits - mx.logsumexp(logits, axis=-1, keepdims=True)
+        return mx.stack(
+            [
+                fn(logits[i] if grouped and fn is greedy else logprobs[i]).reshape(())
+                for i, fn in active
+            ]
+        )
 
-    logprobs = logits - mx.logsumexp(logits, axis=-1, keepdims=True)
-    if not grouped:
-        mx.eval(logprobs)
-        for i, fn in active:
-            results[i] = int(fn(logprobs[i]).item())
-        return results
+    if unified and active:
+        ids = model(tokens, offsets, kv_cache, logits_to_keep=1, output_transform=draw)
+    else:
+        logits = model(tokens, offsets, kv_cache, logits_to_keep=1)
+        if not active:
+            return results
+        if not grouped:
+            logits = logits[:, -1, :]
+            logprobs = logits - mx.logsumexp(logits, axis=-1, keepdims=True)
+            mx.eval(logprobs)
+            for i, fn in active:
+                results[i] = int(fn(logprobs[i]).item())
+            return results
+        ids = draw(logits)
 
-    draws = [
-        fn(logits[i] if fn is greedy else logprobs[i]).reshape(()) for i, fn in active
-    ]
-    for (i, _), token in zip(active, mx.stack(draws).tolist(), strict=True):
+    sampled = ids.tolist()
+    if all_greedy:
+        return [0 if fn is None else sampled[i] for i, fn in enumerate(samplers)]
+    for (i, _), token in zip(active, sampled, strict=True):
         results[i] = int(token)
     return results
 

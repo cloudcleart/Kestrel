@@ -1,10 +1,10 @@
-# Python 生成与采样优化
+# 03 · Python 生成与采样优化
 
 ## 背景
 
 模型每完成一次前向计算，就会为词表中的每个 token 输出一个分数（logit）。生成循环根据这些分数选出下一个 token，再把它送回模型。CLI 和 Native 基准共用这段循环，批量服务还需要把每行结果交给对应的请求。
 
-本次工作沿用[生成性能基准校准](generation-benchmark-calibration.md)的对照方法和[推理数值回归基线](inference-numerical-regression.md)的判定阈值。单请求贪心生成、随机采样和批量服务走不同的执行路径，分别评估。
+本次工作沿用[生成性能基准校准](01-generation-benchmark-calibration.md)的对照方法和[推理数值回归基线](02-inference-numerical-regression.md)的判定阈值。单请求贪心生成、随机采样和批量服务走不同的执行路径，分别评估。
 
 ## 问题
 
@@ -113,7 +113,7 @@ CPU 读回 2，输出「北」      GPU 用 2 预测「京」
 
 开启 [ServingEngine](../../src/tiny_llm/serving/engine.py) 的 `grouped_sampling=True` 后，如果 A 和 B 都用贪心生成，GPU 就一次找出每行的最高分位置。如果 A 用贪心、B 用随机采样，就分别按各自的规则选出 token，再由 CPU 一次读回两个 ID。即使中间有空槽，结果也按原来的槽位交回对应请求。
 
-合并读取只改变当前这一步取结果的方式。批量服务仍等当前步骤完成后再提交下一步。要安全地提前提交整批推理，[调度器](batch-scheduling.md)还需要记录请求身份和槽位版本，拒绝把 A 的迟到结果交给 C，并等 GPU 用完 A 的缓存页后再回收。
+合并读取只改变当前这一步取结果的方式。批量服务仍等当前步骤完成后再提交下一步。要安全地提前提交整批推理，[调度器](08-batch-scheduling.md)还需要记录请求身份和槽位版本，拒绝把 A 的迟到结果交给 C，并等 GPU 用完 A 的缓存页后再回收。
 
 页表记录每个请求使用哪些缓存页。即使 GPU 已完成计算，页表本身也可能填错，例如把两个不同位置都指向同一页。[C++ 入口](../../src/extensions/src/paged_attention.cpp#L78)只检查布局等条件，因此 [Python 端](../../src/tiny_llm/kernels/attention.py#L324)继续检查页号范围、重复页、长度和填充值。只有上游已经验证同一份页表，且验证后内容不会改变，才考虑省去重复检查。
 

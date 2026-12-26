@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 import mlx.core as mx
@@ -88,7 +89,11 @@ class Qwen3MultiHeadAttention:
                 mask_length=L,
                 mask=mask,
             )
-            x = paged_attention(
+            if metadata.validation is None:
+                attend = paged_attention
+            else:
+                attend = metadata.validation.attend
+            x = attend(
                 projection_q,
                 metadata.key_pages,
                 metadata.value_pages,
@@ -227,13 +232,13 @@ class Qwen3PagedModel:
         enable_paged_attention: bool = True,
         use_mlx_quantized_linear: bool = True,
         page_pools: list[TinyKvPagedPool] | None = None,
+        unified_pages: bool = False,
     ):
         self.num_hidden_layers = mlx_model.args.num_hidden_layers
         self.hidden_size = mlx_model.args.hidden_size
         self.vocab_size = mlx_model.args.vocab_size
         self.page_size = page_size
-        # Each layer owns physical storage shared by all request caches for that
-        # layer. Page ids are therefore layer-local, as they are in the kernel.
+        # Each layer owns its K/V tensors even when page IDs are coordinated.
         if page_pools is not None:
             self.page_pools = list(page_pools)
         else:
@@ -243,6 +248,15 @@ class Qwen3PagedModel:
                 TinyKvPagedPool(page_size=self.page_size)
                 for _ in range(self.num_hidden_layers)
             ]
+        self.page_coordinator = None
+        if unified_pages:
+            from ...runtime.paged_step import PageCoordinator
+
+            if not enable_paged_attention:
+                raise ValueError("Unified pages require paged attention")
+            if len(self.page_pools) != self.num_hidden_layers:
+                raise ValueError("Expected one page pool per transformer layer")
+            self.page_coordinator = PageCoordinator(self.page_pools)
         precision = mx.bfloat16
         self.precision = precision
         # Dense Week 3 keeps the course-owned cache, attention, normalization,
@@ -340,8 +354,8 @@ class Qwen3PagedModel:
         """
         from ...runtime.paged_kv_cache import TinyKvPagedCache
 
-        # One request gets one cache handle per layer. Requests share storage
-        # within a layer, while every handle keeps independent logical metadata.
+        if self.page_coordinator is not None:
+            return self.page_coordinator.create_cache()
         return [TinyKvPagedCache(pool=pool) for pool in self.page_pools]
 
     def __call__(
@@ -350,7 +364,17 @@ class Qwen3PagedModel:
         offset: int | list[int] | mx.array,
         cache: list[TinyKvCache],
         logits_to_keep: int | None = None,
+        *,
+        output_transform: Callable[[mx.array], mx.array] | None = None,
     ) -> mx.array:
+        if self.page_coordinator is not None:
+            return self.page_coordinator.run(
+                self._forward, inputs, offset, cache, logits_to_keep, output_transform
+            )
+        logits = self._forward(inputs, offset, cache, logits_to_keep)
+        return logits if output_transform is None else output_transform(logits)
+
+    def _forward(self, inputs, offset, cache, logits_to_keep):
         h = self.embedding(inputs)
         for layer in range(self.num_hidden_layers):
             h = self.layers_inner[layer](h, offset, cache[layer], mask="causal")

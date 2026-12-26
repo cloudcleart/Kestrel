@@ -1,6 +1,6 @@
-# 推理数值回归基线
+# 02 · 推理数值回归基线
 
-前置为 [生成性能基准校准](generation-benchmark-calibration.md)。**基准已实现，当前 Kestrel Paged 未通过数值验收。** 保留 [原始阈值](../../benchmarks/metrics/correctness.py#L25) 和逐样本失败结果。优化前后均需复测，吞吐结果不能替代正确性验证。
+前置为 [生成性能基准校准](01-generation-benchmark-calibration.md)。**基准已实现，当前 Kestrel Paged 未通过数值验收。** 保留 [原始阈值](../../benchmarks/metrics/correctness.py#L25) 和逐样本失败结果。优化前后均需复测，吞吐结果不能替代正确性验证。
 
 ## 复现
 

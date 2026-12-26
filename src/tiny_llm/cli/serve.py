@@ -28,6 +28,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--max-batch-size", type=int, default=8)
     parser.add_argument("--max-seq-len", type=int, default=2048)
     parser.add_argument("--prefill-step", type=int, default=128)
+    parser.add_argument(
+        "--unified-pages",
+        action="store_true",
+        help="commit paged KV updates across all Week 3 layers after device completion",
+    )
     return parser
 
 
@@ -43,6 +48,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     """
     parser = build_parser()
     args = parser.parse_args(argv)
+    if args.unified_pages and (args.loader != "week3"):
+        parser.error("--unified-pages requires the Week 3 paged model")
     if args.device != "gpu":
         parser.error("The serving models require --device gpu")
 
@@ -59,7 +66,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.loader == "week2":
             tiny_model = models.dispatch_week3_batch_model(model_name, mlx_model)
         else:
-            tiny_model = models.dispatch_model(model_name, mlx_model, week=3)
+            tiny_model = models.dispatch_model(
+                model_name, mlx_model, week=3, unified_pages=args.unified_pages
+            )
 
         with ServingEngine(
             tiny_model,

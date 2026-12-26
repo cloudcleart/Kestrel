@@ -3,6 +3,7 @@ from typing import Optional
 
 import mlx.core as mx
 
+from ..kernels.attention import StepPageTable
 from ..kernels.paged_cache import paged_cache_update
 from .kv_cache import TinyKvCache
 
@@ -15,6 +16,11 @@ class PagedKvMetadata:
     context_lens: mx.array
     page_size: int
     mask: mx.array | str | None = None
+    validation: StepPageTable | None = None
+
+
+class OutOfPages(RuntimeError):
+    """The requested KV pages exceed the configured layer capacity."""
 
 
 class TinyKvPagedPool:
@@ -25,9 +31,12 @@ class TinyKvPagedPool:
     its layer.
     """
 
-    def __init__(self, page_size: int = 128):
+    def __init__(self, page_size: int = 128, *, max_pages: int | None = None):
         if page_size <= 0:
             raise ValueError("page_size must be positive")
+        if max_pages is not None and max_pages <= 0:
+            raise ValueError("max_pages must be positive")
+        self.max_pages = max_pages
         self.page_size = page_size
         self._key_pages: mx.array | None = None
         self._value_pages: mx.array | None = None
@@ -110,12 +119,12 @@ class TinyKvPagedPool:
                 )
 
     # Capture page storage, allocation bookkeeping, and counters for rollback.
-    def _snapshot_state(self) -> tuple:
+    def _snapshot_state(self, *, share_allocator: bool = False) -> tuple:
         return (
             self._key_pages,
             self._value_pages,
-            list(self.free_page_ids),
-            set(self.used_page_ids),
+            self.free_page_ids if share_allocator else list(self.free_page_ids),
+            self.used_page_ids if share_allocator else set(self.used_page_ids),
             self.num_allocated_pages,
             self.reused_page_allocations,
             self.storage_growths,
@@ -144,6 +153,8 @@ class TinyKvPagedPool:
             page_id = self.free_page_ids.pop()
             self.reused_page_allocations += 1
         else:
+            if self.max_pages is not None and self.num_pages >= self.max_pages:
+                raise OutOfPages(f"KV pool is full ({self.max_pages} pages)")
             page_id = self.num_pages
             self.num_allocated_pages += 1
         self.used_page_ids.add(page_id)
@@ -170,21 +181,29 @@ class TinyKvPagedPool:
             token_budget: Maximum cached positions for this request, including
                 its prompt. An unknown budget leaves room for the first decode.
         """
-        if token_budget is not None:
-            pages = (token_budget + self.page_size - 1) // self.page_size
-            # Free page IDs and unassigned storage both count toward the budget.
-            required = len(self.used_page_ids) + pages
+        required = self.prefill_capacity(key.shape[2], token_budget)
+        if required > self.capacity:
+            self._ensure_page_storage(key, value, minimum_pages=required)
+
+    def prefill_capacity(self, length: int, token_budget: int | None) -> int:
+        """Calculate initial physical capacity without changing any tensors."""
+        positions = max(length, token_budget or 0)
+        pages = (positions + self.page_size - 1) // self.page_size
+        # Released IDs can be reassigned. Only other live requests need space.
+        required = len(self.used_page_ids) + pages
+        if self.max_pages is not None and required > self.max_pages:
+            raise OutOfPages(f"Need {required} pages, pool limit is {self.max_pages}")
+        if token_budget is None:
+            # Plan the entire incoming chunk before reusing a single free page.
+            # Spare capacity is optional when the pool has a hard limit.
+            spare = int(length % self.page_size == 0 and not self.used_page_ids)
             if required > self.capacity:
-                self._ensure_page_storage(key, value, minimum_pages=required)
-            return
-        if self.capacity or self.num_pages:
-            return
-        length = key.shape[2]
-        pages = (length + self.page_size - 1) // self.page_size
-        # Keep geometric sizing, but leave just one extra physical page when
-        # the prompt exactly fills the allocation. No page IDs are claimed.
-        capacity = max(4, 1 << (pages - 1).bit_length(), length // self.page_size + 1)
-        self._ensure_page_storage(key, value, minimum_pages=capacity)
+                required = max(4, 1 << (required - 1).bit_length(), required + spare)
+            else:
+                required += spare
+            if self.max_pages is not None:
+                required = min(required, self.max_pages)
+        return required
 
     def _ensure_page_storage(
         self, key: mx.array, value: mx.array, *, minimum_pages: int = 0
@@ -206,14 +225,21 @@ class TinyKvPagedPool:
         new_capacity = minimum_pages or max(
             4, self.num_pages, 1 << self.capacity.bit_length()
         )
+        if self.max_pages is not None:
+            new_capacity = min(new_capacity, self.max_pages)
         new_key_pages = mx.zeros((new_capacity, H, self.page_size, D), dtype=key.dtype)
         new_value_pages = mx.zeros(
             (new_capacity, H, self.page_size, D), dtype=value.dtype
         )
         self.storage_growths += 1
-        if self._key_pages is not None and self._value_pages is not None:
-            # Preserve allocated pages when replacing the backing tensors.
-            old_pages = min(self.num_pages, self.capacity)
+        if (
+            self.used_page_ids
+            and self._key_pages is not None
+            and self._value_pages is not None
+        ):
+            # Keep physical IDs stable, but omit the free suffix and never copy
+            # a released request when growing an idle pool.
+            old_pages = min(max(self.used_page_ids) + 1, self.capacity)
             self.copied_pages_on_growth += old_pages
             self.copied_bytes_on_growth += (
                 self._key_pages[:old_pages].nbytes
@@ -229,7 +255,8 @@ class TinyKvPagedPool:
             raise ValueError("Cannot reset a page pool with live requests")
         self._key_pages = None
         self._value_pages = None
-        self.free_page_ids.clear()
+        self.free_page_ids = []
+        self.used_page_ids = set()
         self.num_allocated_pages = 0
         self.reused_page_allocations = 0
         self.storage_growths = 0
@@ -304,6 +331,9 @@ class TinyKvPagedCache(TinyKvCache):
         self.pool = pool
         self.page_size = self.pool.page_size
         self.prefill_token_budget: int | None = None
+        self._owner = None
+        self._request = None
+        self._leases = {}
         # Page IDs follow logical token order, not physical allocation order.
         # All pages except the tail are full; sum(page_lens) always equals offset.
         self.page_ids: list[int] = []
@@ -323,6 +353,8 @@ class TinyKvPagedCache(TinyKvCache):
         return self.gather_dense()
 
     def _append_chunk(self, key: mx.array, value: mx.array) -> None:
+        if self._owner is not None:
+            raise RuntimeError("Coordinated KV handles require a full model step")
         self.pool.validate_page_chunk(key, value)
         S = key.shape[2]
         # Snapshot metadata and pool references so a multi-page append can roll back.
@@ -480,7 +512,22 @@ class TinyKvPagedCache(TinyKvCache):
         if key_pages is not None and value_pages is not None:
             mx.eval(key_pages, value_pages)
 
+    def _return_page(self, page_id):
+        lease = self._leases.pop(page_id, None)
+        if lease is None:
+            self.pool.free_page(page_id)
+        else:
+            lease.drop(self._owner, self.pool)
+
     def rewind(self, n: int):
+        if self._owner is None:
+            return self._rewind(n)
+        with self._owner.lock:
+            if self._owner.active is not None:
+                raise RuntimeError("Cannot rewind an in-flight KV request")
+            self._rewind(n)
+
+    def _rewind(self, n: int):
         assert 0 <= n <= self.offset
         new_offset = self.offset - n
         if new_offset == self.offset:
@@ -496,7 +543,7 @@ class TinyKvPagedCache(TinyKvCache):
             # page_lens defines the valid prefix and future writes overwrite them.
             page_id = self.page_ids.pop()
             self.page_lens.pop()
-            self.pool.free_page(page_id)
+            self._return_page(page_id)
 
         # Subtraction preserves page_size at a full-page boundary; modulo
         # would incorrectly give a final page length of zero.
@@ -505,11 +552,19 @@ class TinyKvPagedCache(TinyKvCache):
         self.offset = new_offset
 
     def release(self):
+        if self._owner is None:
+            return self._release()
+        with self._owner.lock:
+            if self._owner.active is not None:
+                raise RuntimeError("Cannot release an in-flight KV request")
+            self._release()
+
+    def _release(self):
         # Return only this request's pages for this layer, leaving other requests
         # untouched. Clearing the table makes repeated release calls no-ops;
         # the pool retains its capacity for future requests.
         for page_id in self.page_ids:
-            self.pool.free_page(page_id)
+            self._return_page(page_id)
         self.page_ids.clear()
         self.page_lens.clear()
         self.prefill_token_budget = None

@@ -62,6 +62,11 @@ def build_parser() -> argparse.ArgumentParser:
         ),
         help="run one cumulative Week 2 model checkpoint",
     )
+    parser.add_argument(
+        "--unified-pages",
+        action="store_true",
+        help="commit paged KV updates across all Week 3 layers after device completion",
+    )
     return parser
 
 
@@ -77,6 +82,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     """
     parser = build_parser()
     args = parser.parse_args(argv)
+    if args.unified_pages and (
+        args.loader != "week3"
+        or args.solution != "tiny_llm"
+        or args.disable_paged_attention
+    ):
+        parser.error("--unified-pages requires the Week 3 paged model")
 
     if args.max_tokens is not None:
         if args.max_tokens <= 0:
@@ -187,6 +198,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     mlx_model,
                     week=3,
                     enable_paged_attention=not args.disable_paged_attention,
+                    unified_pages=args.unified_pages,
                 )
                 if draft_mlx_model is not None:
                     print(f"Using draft model {args.draft_model}")
@@ -195,6 +207,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                         draft_mlx_model,
                         week=3,
                         enable_paged_attention=not args.disable_paged_attention,
+                        unified_pages=args.unified_pages,
                     )
             else:
                 raise ValueError(f"Loader {args.loader} not supported")
