@@ -104,6 +104,59 @@ void PagedAttention::eval_cpu(const std::vector<mx::array> &, std::vector<mx::ar
 }
 
 #ifdef _METAL_
+namespace {
+
+// The Metal scan indexes one request, two queries per KV head and four
+// adjacent BF16 values per lane. Shared dtype and layout are checked above.
+bool supports_paired_decode(const mx::array &q, const mx::array &keys, const mx::array &values,
+                            int heads, int kv_heads) {
+    constexpr int load_alignment = 8;
+    return q.dtype() == mx::bfloat16 && q.shape()[1] == 1 && q.shape()[2] == 128 &&
+           q.shape()[0] == heads && heads == 16 && kv_heads == 8 && keys.shape()[2] == 128 &&
+           keys.offset() % load_alignment == 0 && values.offset() % load_alignment == 0;
+}
+
+// Table width is a scheduling hint, not the number of live tokens.
+// The kernel bounds all reads by the device-side context length.
+bool should_use_split_kv(int table_width) {
+    constexpr int min_pages = 8;
+    constexpr int max_pages = 32;
+    return table_width >= min_pages && table_width <= max_pages;
+}
+
+bool try_dispatch_paired_decode(const std::vector<mx::array> &inputs, mx::array &out,
+                                mx::Stream s, float scale) {
+    constexpr int scan_threads = 4 * 32;
+    constexpr int merge_threads = 8 * 32;
+    const int q_heads = inputs[0].shape()[0];
+    const int kv_heads = inputs[1].shape()[1];
+    auto &device = mx::metal::device(s.device);
+    auto library = device.get_library("tiny_llm_ext");
+    auto scan = device.get_kernel("paged_decode_paired", library);
+    auto merge = device.get_kernel("paged_decode_merge", library);
+    if (scan->threadExecutionWidth() != 32 || merge->threadExecutionWidth() != 32 ||
+        scan->maxTotalThreadsPerThreadgroup() < scan_threads ||
+        merge->maxTotalThreadsPerThreadgroup() < merge_threads) {
+        return false;
+    }
+    auto &encoder = mx::metal::get_command_encoder(s);
+    mx::array partials({q_heads, 32, 130}, mx::float32, nullptr, {});
+    partials.set_data(mx::allocator::malloc(partials.nbytes()));
+    encoder.add_temporary(partials);
+    encoder.set_compute_pipeline_state(scan);
+    for (int i = 0; i < 5; ++i) encoder.set_input_array(inputs[i], i);
+    encoder.set_output_array(partials, 5);
+    encoder.set_bytes(scale, 6);
+    encoder.dispatch_threadgroups(MTL::Size(kv_heads, 8, 1), MTL::Size(scan_threads, 1, 1));
+    encoder.set_compute_pipeline_state(merge);
+    encoder.set_input_array(partials, 0);
+    encoder.set_output_array(out, 1);
+    encoder.dispatch_threadgroups(MTL::Size(q_heads, 1, 1), MTL::Size(merge_threads, 1, 1));
+    return true;
+}
+
+}  // namespace
+
 void PagedAttention::eval_gpu(const std::vector<mx::array> &inputs, std::vector<mx::array> &outputs) {
     for (const auto &input : inputs) {
         if (!input.flags().row_contiguous) {
@@ -119,6 +172,12 @@ void PagedAttention::eval_gpu(const std::vector<mx::array> &inputs, std::vector<
     }
     auto &out = outputs[0];
     out.set_data(mx::allocator::malloc(out.nbytes()));
+    if (supports_paired_decode(q, inputs[1], inputs[2], num_heads_, num_kv_heads_) &&
+        should_use_split_kv(inputs[3].shape()[1]) &&
+        try_dispatch_paired_decode(inputs, out, stream(), scale_)) {
+        return;
+    }
+
     auto &device = mx::metal::device(stream().device);
     // Route by this call's query length, not the amount of cached context.
     // The matrix kernel specializes both its BF16 inputs and its D=128 tiles.

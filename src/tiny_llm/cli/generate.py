@@ -28,9 +28,20 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--solution", type=str, default="tiny_llm")
     parser.add_argument("--loader", type=str, default="week1")
     parser.add_argument("--device", type=str, default="gpu")
+    parser.add_argument(
+        "--max-tokens",
+        type=int,
+        default=None,
+        help="limit generated tokens and size paged KV storage for the request",
+    )
     parser.add_argument("--sampler-temp", type=float, default=0)
     parser.add_argument("--sampler-top-p", type=float, default=None)
     parser.add_argument("--sampler-top-k", type=int, default=None)
+    parser.add_argument(
+        "--prefetch",
+        action="store_true",
+        help="submit one greedy token ahead for single-request Week 2/3 inference",
+    )
     parser.add_argument("--enable-thinking", action="store_true")
     parser.add_argument(
         "--disable-paged-attention",
@@ -51,6 +62,11 @@ def build_parser() -> argparse.ArgumentParser:
         ),
         help="run one cumulative Week 2 model checkpoint",
     )
+    parser.add_argument(
+        "--unified-pages",
+        action="store_true",
+        help="commit paged KV updates across all Week 3 layers after device completion",
+    )
     return parser
 
 
@@ -66,6 +82,30 @@ def main(argv: Sequence[str] | None = None) -> int:
     """
     parser = build_parser()
     args = parser.parse_args(argv)
+    if args.unified_pages and (
+        args.loader != "week3"
+        or args.solution != "tiny_llm"
+        or args.disable_paged_attention
+    ):
+        parser.error("--unified-pages requires the Week 3 paged model")
+
+    if args.max_tokens is not None:
+        if args.max_tokens <= 0:
+            parser.error("--max-tokens must be positive")
+        if args.solution == "tiny_llm" and args.loader == "week1":
+            parser.error("--max-tokens requires --loader week2 or week3 with tiny_llm")
+
+    output_limit = {} if args.max_tokens is None else {"max_tokens": args.max_tokens}
+
+    if args.prefetch and (
+        args.solution != "tiny_llm"
+        or args.loader not in ("week2", "week3")
+        or args.draft_model
+        or args.sampler_temp != 0
+    ):
+        parser.error(
+            "--prefetch requires greedy tiny_llm week2/3 without a draft model"
+        )
 
     if args.week2_checkpoint is not None and args.loader != "week2":
         parser.error("--week2-checkpoint requires --loader week2")
@@ -158,6 +198,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     mlx_model,
                     week=3,
                     enable_paged_attention=not args.disable_paged_attention,
+                    unified_pages=args.unified_pages,
                 )
                 if draft_mlx_model is not None:
                     print(f"Using draft model {args.draft_model}")
@@ -166,6 +207,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                         draft_mlx_model,
                         week=3,
                         enable_paged_attention=not args.disable_paged_attention,
+                        unified_pages=args.unified_pages,
                     )
             else:
                 raise ValueError(f"Loader {args.loader} not supported")
@@ -194,17 +236,27 @@ def main(argv: Sequence[str] | None = None) -> int:
                         draft_tokenizer,
                         tokenizer,
                         prompt,
+                        **output_limit,
                     )
                 else:
                     simple_generate_with_kv_cache(
-                        tiny_llm_model, tokenizer, prompt, sampler=sampler
+                        tiny_llm_model,
+                        tokenizer,
+                        prompt,
+                        sampler=sampler,
+                        prefetch=args.prefetch,
+                        **output_limit,
                     )
         else:
             sampler = mlx_lm.sample_utils.make_sampler(
                 args.sampler_temp, top_p=args.sampler_top_p, top_k=args.sampler_top_k
             )
             for resp in stream_generate(
-                tiny_llm_model, tokenizer, prompt, sampler=sampler
+                tiny_llm_model,
+                tokenizer,
+                prompt,
+                sampler=sampler,
+                **output_limit,
             ):
                 print(resp.text, end="", flush=True)
     return 0

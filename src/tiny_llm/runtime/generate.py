@@ -10,6 +10,26 @@ from ..models.qwen3 import (
     Qwen3PagedModel,
     Qwen3ReferenceModel,
 )
+from .paged_kv_cache import TinyKvPagedCache
+from .paged_step import uses_unified_pages
+from .sampler import greedy
+
+
+def _last_greedy(logits: mx.array) -> mx.array:
+    """Select the final position on device while preserving the batch axis."""
+    return greedy(logits[:, -1, :])
+
+
+def _plan_paged_prefill(caches: Sequence[Any], positions: int | None) -> None:
+    """Pass the request's maximum cached length to its paged layers.
+
+    Args:
+        caches: Request-local cache handles, one per layer.
+        positions: Prompt plus consumed output tokens, or None if unbounded.
+    """
+    for layer in caches:
+        if isinstance(layer, TinyKvPagedCache):
+            layer.prefill_token_budget = positions
 
 
 def _release_kv_cache(kv_cache: Sequence[Any] | None) -> None:
@@ -65,9 +85,21 @@ def generate_tokens(
     output: list[int] = []
     offset = 0
     try:
+        _plan_paged_prefill(caches, tokens.size + max_tokens - 1)
+        unified = uses_unified_pages(model)
         for _ in range(max_tokens):
-            logits = model(tokens, offset, caches)
-            token = int(mx.argmax(logits[:, -1, :], axis=-1).item())
+            if unified:
+                ids = model(
+                    tokens,
+                    offset,
+                    caches,
+                    logits_to_keep=1,
+                    output_transform=_last_greedy,
+                )
+            else:
+                logits = model(tokens, offset, caches)
+                ids = mx.argmax(logits[:, -1, :], axis=-1)
+            token = int(ids.item())
             if eos_token_id is not None and token == eos_token_id:
                 break
             output.append(token)
@@ -96,8 +128,9 @@ def stream_tokens(
     eos_token_ids: set[int],
     sampler: Callable[[mx.array], mx.array] | None = None,
     cache: Sequence[Any] | None = None,
+    prefetch: bool = False,
 ) -> Generator[int, None, None]:
-    """Yield synchronous predictions from a single request, excluding EOS.
+    """Yield predictions from a single request, excluding EOS.
 
     Args:
         model: Offset-aware model with per-layer KV caches.
@@ -105,8 +138,10 @@ def stream_tokens(
         max_tokens: Optional positive output limit.
         eos_token_ids: Stop tokens, or an empty set for fixed-length decoding.
         sampler: Optional sampler receiving batched log probabilities.
-        cache: Empty caller-owned cache. Otherwise the iterator owns the cache
-            and releases it on exhaustion, failure or explicit close.
+        cache: Empty caller-owned cache, exclusively borrowed until exhaustion
+            or close. Otherwise the iterator owns and releases the cache.
+        prefetch: Allow one pending greedy prediction. Custom samplers run
+            synchronously so unused predictions never consume random state.
 
     Yields:
         One materialized token ID at a time.
@@ -119,48 +154,114 @@ def stream_tokens(
     if max_tokens is not None and max_tokens <= 0:
         raise ValueError("max_tokens must be positive")
 
-    tokens = prompt_tokens
-    offset = 0
-    emitted = 0
     kv_cache = model.create_kv_cache() if cache is None else cache
-    try:
-        while max_tokens is None or emitted < max_tokens:
-            logits = model(tokens[None], offset, kv_cache, logits_to_keep=1)[:, -1, :]
-            offset += tokens.size
-            logprobs = logits - mx.logsumexp(logits, axis=-1, keepdims=True)
-            token = (
-                mx.argmax(logprobs, axis=-1) if sampler is None else sampler(logprobs)
+    is_greedy = sampler is None or sampler is greedy
+
+    unified = uses_unified_pages(model)
+
+    def sample_last(logits: mx.array) -> mx.array:
+        """Preserve the log-probability contract for custom samplers."""
+        logits = logits[:, -1, :]
+        logprobs = logits - mx.logsumexp(logits, axis=-1, keepdims=True)
+        token = sampler(logprobs)
+        if token.size != 1:
+            raise ValueError(
+                "simple generation expects the sampler to return one token"
             )
-            if token.size != 1:
-                raise ValueError(
-                    "simple generation expects the sampler to return one token"
-                )
-            tokens = token.reshape(-1).astype(mx.int32)
-            mx.eval(tokens)
-            token_id = int(tokens.item())
+        return token.reshape(-1).astype(mx.int32)
+
+    transform = _last_greedy if is_greedy else sample_last
+
+    def predict(tokens: mx.array, offset: int) -> mx.array:
+        """Append inputs and select a token before the coordinated KV barrier."""
+        if unified:
+            return model(
+                tokens[None],
+                offset,
+                kv_cache,
+                logits_to_keep=1,
+                output_transform=transform,
+            )
+        return transform(model(tokens[None], offset, kv_cache, logits_to_keep=1))
+
+    # Borrowed caches must be able to discard an unconsumed suffix on close.
+    ahead = (
+        prefetch
+        and is_greedy
+        and (
+            cache is None
+            or all(
+                isinstance(getattr(layer, "offset", None), int)
+                and callable(getattr(layer, "rewind", None))
+                for layer in kv_cache
+            )
+        )
+    )
+    committed = 0
+    offset = prompt_tokens.size
+    pending = None
+    stream = mx.default_stream(mx.default_device()) if ahead else None
+    try:
+        # The final prediction is emitted without another model invocation.
+        _plan_paged_prefill(
+            kv_cache, None if max_tokens is None else offset + max_tokens - 1
+        )
+        current = predict(prompt_tokens, 0)
+        if ahead and not unified:
+            mx.async_eval(current)
+        emitted = 0
+        while True:
+            last = max_tokens is not None and emitted + 1 == max_tokens
+            if ahead and not last:
+                # The caller may resume or close from another stream context.
+                stream = mx.default_stream(mx.default_device())
+                pending = predict(current, offset)
+                if not unified:
+                    mx.async_eval(pending)
+
+            token_id = int(current.item())
+            committed = offset
             if token_id in eos_token_ids:
                 return
             emitted += 1
             yield token_id
+            if last:
+                return
+            current = pending if ahead else predict(current, offset)
+            pending = None
+            offset += 1
     finally:
+        # The page update kernel aliases storage. Drain abandoned work before
+        # releasing or rewinding any page, including partially built steps.
+        if ahead and (pending is not None or committed != offset):
+            mx.synchronize(stream)
         if cache is None:
             _release_kv_cache(kv_cache)
+        elif ahead:
+            for layer in kv_cache:
+                if layer.offset > committed:
+                    layer.rewind(layer.offset - committed)
 
 
 def simple_generate_with_kv_cache(
-    model: Qwen3FusedModel,
+    model: Qwen3FusedModel | Qwen3PagedModel,
     tokenizer: TokenizerWrapper,
     prompt: str,
     sampler: Callable[[mx.array], mx.array] | None = None,
+    *,
+    prefetch: bool = False,
+    max_tokens: int | None = None,
 ) -> str:
     """
     Generate text while reusing one request-scoped KV cache.
 
     Args:
-        model: Week 2 Qwen3 model that accepts an offset and layer caches.
+        model: Qwen3 model that accepts an offset and layer caches.
         tokenizer: Tokenizer and incremental detokenizer used for generation.
         prompt: Input text to prefill into the KV cache.
         sampler: Optional token sampler. None uses greedy decoding.
+        prefetch: Submit one extra greedy step before reading the current token.
+        max_tokens: Optional output limit used to size paged KV storage.
 
     Returns:
         The generated text, excluding the input prompt.
@@ -179,7 +280,14 @@ def simple_generate_with_kv_cache(
     eos_token_ids = {int(token_id) for token_id in eos_token_ids}
 
     with closing(
-        stream_tokens(model, tokens, eos_token_ids=eos_token_ids, sampler=sampler)
+        stream_tokens(
+            model,
+            tokens,
+            eos_token_ids=eos_token_ids,
+            sampler=sampler,
+            prefetch=prefetch,
+            max_tokens=max_tokens,
+        )
     ) as predictions:
         for token_id in predictions:
             detokenizer.add_token(token_id)
@@ -197,11 +305,17 @@ def _greedy_step(model, tokens, offset, kv_cache):
     tokens is a one-dimensional sequence; tokens[None] adds the batch axis.
     The returned offset counts consumed inputs, not the predicted token.
     """
-    logits = model(tokens[None], offset, kv_cache, logits_to_keep=1)
-    # Softmax is unnecessary: it preserves the ordering of the logits.
-    token = mx.argmax(logits[:, -1, :], axis=-1).astype(mx.int32)
-    # Materialize MLX's lazy result before Python uses it for control flow.
-    mx.eval(token)
+    if uses_unified_pages(model):
+        token = model(
+            tokens[None],
+            offset,
+            kv_cache,
+            logits_to_keep=1,
+            output_transform=_last_greedy,
+        )
+    else:
+        token = _last_greedy(model(tokens[None], offset, kv_cache, logits_to_keep=1))
+        mx.eval(token)
     return token, offset + tokens.size
 
 
@@ -254,9 +368,18 @@ def _verify_draft(model, token, proposal, offset, kv_cache):
     )
     # Input [x, a, b] yields predictions [a', b', bonus]. Request every
     # position, rather than only the final logits used in ordinary decoding.
-    logits = model(inputs[None], offset, kv_cache, logits_to_keep=inputs.size)
-    predictions = mx.argmax(logits[0], axis=-1).astype(mx.int32)
-    mx.eval(predictions)
+    if uses_unified_pages(model):
+        predictions = model(
+            inputs[None],
+            offset,
+            kv_cache,
+            logits_to_keep=inputs.size,
+            output_transform=lambda logits: greedy(logits[0]),
+        )
+    else:
+        logits = model(inputs[None], offset, kv_cache, logits_to_keep=inputs.size)
+        predictions = greedy(logits[0])
+        mx.eval(predictions)
     matched_count = 0
     for proposed, predicted in zip(proposal.tolist(), predictions.tolist()):
         if proposed != predicted:
@@ -330,6 +453,10 @@ def speculative_generate(
     prompt_tokens = mx.array(prompt_ids, dtype=mx.int32)
     try:
         cache = model.create_kv_cache()
+        positions = prompt_tokens.size + max_tokens - 1
+        # Verification can also consume the last proposed output before stopping.
+        verify_last = proposal_length > 0 and max_tokens > 1
+        _plan_paged_prefill(cache, positions + int(verify_last))
         # Target prefill establishes the first accepted token. Delay draft
         # allocation so an immediate target EOS incurs no draft-model work.
         token, offset = _greedy_step(model, prompt_tokens, 0, cache)
@@ -364,6 +491,7 @@ def speculative_generate(
                 break
             if proposal_length and draft_cache is None:
                 draft_cache = draft_model.create_kv_cache()
+                _plan_paged_prefill(draft_cache, positions)
                 draft_first, draft_offset = _greedy_step(
                     draft_model, prompt_tokens, 0, draft_cache
                 )

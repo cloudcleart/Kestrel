@@ -6,6 +6,7 @@ from typing import Any
 import mlx.core as mx
 from mlx_lm.tokenizer_utils import TokenizerWrapper
 
+from ..runtime.paged_step import uses_unified_pages
 from .batch_kv_cache import BatchingKvCache
 
 
@@ -24,11 +25,18 @@ def _step(model: Any, y: mx.array, offsets: list[int], kv_cache: list[Any]) -> m
     """
     # Each layer cache builds its page table after appending the current K/V.
     # Preserve request slot order without packing variable-length requests into dense K/V.
-    logits = model(y, offsets, kv_cache, logits_to_keep=1)
+    if uses_unified_pages(model):
+        return model(
+            y, offsets, kv_cache, logits_to_keep=1, output_transform=_batch_greedy
+        )
+    return _batch_greedy(model(y, offsets, kv_cache, logits_to_keep=1))
+
+
+def _batch_greedy(logits: mx.array) -> mx.array:
+    """Keep the batched decoder's normalized-score tie behavior."""
     logits = logits[:, -1, :]
     logprobs = logits - mx.logsumexp(logits, axis=-1, keepdims=True)
-    y = mx.argmax(logprobs, axis=-1)
-    return y
+    return mx.argmax(logprobs, axis=-1)
 
 
 class Request:

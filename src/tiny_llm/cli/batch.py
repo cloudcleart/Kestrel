@@ -62,6 +62,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--prefill-step", type=int, default=128)
     parser.add_argument("--max-seq-len", type=int, default=512)
     parser.add_argument("--enable-thinking", action="store_true")
+    parser.add_argument(
+        "--unified-pages",
+        action="store_true",
+        help="commit paged KV updates across all Week 3 layers after device completion",
+    )
     return parser
 
 
@@ -77,6 +82,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     """
     parser = build_parser()
     args = parser.parse_args(argv)
+    if args.unified_pages and (args.loader != "week3"):
+        parser.error("--unified-pages requires the Week 3 paged model")
 
     if args.device != "gpu":
         parser.error("The completed Week 2 and Week 3 models require --device gpu")
@@ -104,7 +111,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.loader == "week2":
             tiny_llm_model = models.dispatch_week3_batch_model(args.model, mlx_model)
         else:
-            tiny_llm_model = models.dispatch_model(args.model, mlx_model, week=3)
+            tiny_llm_model = models.dispatch_model(
+                args.model, mlx_model, week=3, unified_pages=args.unified_pages
+            )
         encoded_prompts = []
         for idx, prompt in enumerate(prompts):
             print(f"Prompt {idx}: {prompt}")

@@ -855,7 +855,7 @@ class KestrelPagedAdapter(_KestrelBaseAdapter):
             quantization_group_size=quant_group_size,
             attention_backend=(
                 "Kestrel Metal paged_attention "
-                "(paged_attention_decode_bf16_d128 + paged_attention_mma_bf16_d128)"
+                "(paged_attention_decode_bf16_d128 or paired Split-KV + paged_attention_mma_bf16_d128)"
             ),
             linear_backend="MLX native mx.quantized_matmul (Qwen3PagedModel default)",
             kv_cache_type=f"TinyKvPagedCache (page_size={self._page_size}, shared layer pools)",
@@ -909,7 +909,7 @@ class KestrelPagedCustomLinearAdapter(_KestrelBaseAdapter):
             quantization_group_size=quant_group_size,
             attention_backend=(
                 "Kestrel Metal paged_attention "
-                "(paged_attention_decode_bf16_d128 + paged_attention_mma_bf16_d128)"
+                "(paged_attention_decode_bf16_d128 or paired Split-KV + paged_attention_mma_bf16_d128)"
             ),
             linear_backend="Kestrel Metal quantized_matvec / simd-matmul+split-k",
             kv_cache_type=f"TinyKvPagedCache (page_size={self._page_size}, shared layer pools)",
