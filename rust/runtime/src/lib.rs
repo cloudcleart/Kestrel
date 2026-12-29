@@ -2,6 +2,7 @@
 
 pub mod allocator;
 pub mod prefix_trie;
+pub mod scheduler;
 
 pub use allocator::{OutOfPages, PageAllocator, PageStats};
 pub use prefix_trie::{PrefixNode, PrefixTrie};
