@@ -11,7 +11,24 @@ pub mod protocol {
         AgentAction, AgentError, ToolAction, ToolExecutor, ToolSpec, TOOL_SPECS,
     };
     pub use messages::{initial_messages, ChatMessage};
+
+    #[doc(hidden)]
+    pub use crate::tools::EffectReceipt;
+}
+
+pub mod tools {
+    pub mod evidence;
+    pub mod receipts;
+    pub mod workspace;
+
+    pub use evidence::{ArtifactRef, ArtifactStore, BoundedEvidenceWorkspace};
+    pub use receipts::{EffectReceipt, ReceiptStore};
+    pub use workspace::{ApprovalDecision, ApprovalFn, ToolPolicy, Workspace};
 }
 
 #[doc(hidden)]
-pub use model_client as client;
+pub use {model_client as client, tools::evidence};
+#[doc(hidden)]
+pub mod workspace {
+    pub use crate::tools::{workspace::*, ReceiptStore};
+}
