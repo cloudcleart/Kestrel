@@ -207,6 +207,76 @@ def test_serving_engine_continuous_batching_reuses_slots_and_releases_caches():
     assert all(cache.released == 1 for cache in model.created_caches)
 
 
+def test_submit_tokens_output_mode_is_per_request():
+    """Keep text by default and honor stops alongside a token-only request."""
+    with ServingEngine(_StopDemoModel(), _FakeTokenizer(), max_batch_size=3) as engine:
+        params = SamplingParams(max_tokens=5)
+        default = engine.submit_tokens([40], params)
+        raw = engine.submit_tokens([40], params, detokenize=False)
+        stopped = engine.submit_tokens(
+            [40], SamplingParams(max_tokens=5, stop=("STOP",)), detokenize=False
+        )
+        chunks = {default: [], raw: [], stopped: []}
+        while engine.has_pending_work():
+            for chunk in engine.step():
+                chunks[chunk.request_id].append(chunk)
+
+    assert "".join(c.delta_text for c in chunks[default]) == "aSTOP"
+    assert all(c.delta_text == "" for c in chunks[raw])
+    for rid in (default, raw):
+        assert [c.token_id for c in chunks[rid]] == [1, 5, 6, 7, 8]
+        assert chunks[rid][-1].finish_reason == "length"
+        assert chunks[rid][-1].completion_tokens == 5
+    assert "".join(c.delta_text for c in chunks[stopped]) == "a"
+    assert chunks[stopped][-1].finish_reason == "stop"
+    assert chunks[stopped][-1].completion_tokens == 4
+
+
+def test_token_only_context_limit_and_cancellation():
+    """Skip detokenizer construction even for a full prompt or cancelled decode."""
+    model = _FakeModel()
+    with ServingEngine(model, object(), max_seq_len=3) as engine:
+        full = engine.submit_tokens([30, 31, 32], detokenize=False)
+        assert engine.step() == [GenerationChunk(full, "", None, "length", 3, 0)]
+        active = engine.submit_tokens([50], detokenize=False, stream_window=1)
+        queued = engine.submit_tokens([10], detokenize=False)
+        assert engine.step() == [GenerationChunk(active, "", 50, None, 1, 1)]
+        assert engine.cancel(queued)
+        assert engine.cancel(active)
+        assert not engine.has_pending_work()
+        assert all(cache.released == 1 for cache in model.created_caches)
+
+
+def test_submit_tokens_stop_visible_only_on_finalize():
+    """Exclude a stop trigger that becomes visible at the length limit."""
+
+    class _BufferedDetokenizer(_FakeDetokenizer):
+        """Expose the last character only when the stream is flushed."""
+
+        flushed = False
+
+        def finalize(self):
+            """Make buffered text available for stop matching."""
+            self.flushed = True
+
+        @property
+        def text(self):
+            """Return the currently visible prefix."""
+            return super().text if self.flushed else super().text[:-1]
+
+    tokenizer = _FakeTokenizer()
+    tokenizer.detokenizer = _BufferedDetokenizer()
+    with ServingEngine(_StopDemoModel(), tokenizer) as engine:
+        rid = engine.submit_tokens(
+            [40], SamplingParams(max_tokens=5, stop=("STOP",)), detokenize=False
+        )
+        chunks = []
+        while engine.has_pending_work():
+            chunks.extend(engine.step())
+        assert "".join(c.delta_text for c in chunks) == "a"
+        assert chunks[-1] == GenerationChunk(rid, "", None, "stop", 1, 4)
+
+
 def test_serving_engine_respects_max_tokens_and_stop_sequences():
     model = _StopDemoModel()
     tokenizer = _FakeTokenizer()

@@ -4,13 +4,18 @@ from __future__ import annotations
 
 from collections import deque
 from collections.abc import Callable, Iterator, Sequence
+from copy import copy
 from dataclasses import dataclass
 import queue
 import threading
 from typing import Any
 
 import mlx.core as mx
-
+from mlx_lm.tokenizer_utils import (
+    BPEStreamingDetokenizer,
+    SPMStreamingDetokenizer,
+    TokenizerWrapper,
+)
 from ..runtime.paged_step import uses_unified_pages
 from ..runtime.prefix_cache import PrefixCache
 from ..runtime.sampler import greedy, make_sampler
@@ -118,26 +123,6 @@ def _eos_token_ids(tokenizer: Any) -> set[int]:
         return {int(token_id) for token_id in ids}
     eos_id = getattr(tokenizer, "eos_token_id", None)
     return {int(eos_id)} if eos_id is not None else set()
-
-
-def _make_detokenizer(tokenizer: Any) -> Any:
-    """
-    Instantiates a fresh per-request streaming detokenizer.
-
-    Args:
-        tokenizer: Tokenizer exposing a ``detokenizer`` attribute.
-
-    Returns:
-        Independent detokenizer instance supporting ``add_token`` and ``text``.
-    """
-    detok = tokenizer.detokenizer
-    inner = getattr(tokenizer, "_tokenizer", None)
-    if inner is not None:
-        return detok.__class__(inner)
-    instance = detok.__class__()
-    if hasattr(instance, "reset"):
-        instance.reset()
-    return instance
 
 
 def _stop_holdback(text: str, stops: tuple[str, ...]) -> int:
@@ -291,6 +276,7 @@ class _ActiveRequest:
         prompt_tokens: list[int],
         model: Any,
         tokenizer: Any,
+        detokenizer: Any | None,
         params: SamplingParams,
         max_seq_len: int,
         prefill_step: int,
@@ -315,7 +301,7 @@ class _ActiveRequest:
             top_k=params.top_k,
             compact=not grouped_sampling,
         )
-        self.detokenizer = _make_detokenizer(tokenizer)
+        self.detokenizer = detokenizer
         self.kv_cache = model.create_kv_cache()
         self.prefix_cache = prefix_cache if params.temperature == 0 else None
         self.prompt_ids = prompt_tokens if self.prefix_cache else None
@@ -334,7 +320,7 @@ class _ActiveRequest:
         self.unacked_tokens = 0
         self.reserved_steps = 0
         self.computed_decode_steps = 0
-        self._emitted_text = ""
+        self._emitted_chars = 0
         self._max_stop_len = max((len(s) for s in params.stop), default=0)
 
     def can_reserve(self) -> bool:
@@ -352,138 +338,89 @@ class _ActiveRequest:
             return False
         return True
 
-    def _current_text(self, *, final: bool = False) -> str:
-        if final and hasattr(self.detokenizer, "finalize"):
-            self.detokenizer.finalize()
-        return str(self.detokenizer.text)
+    def _decode_delta(self, token_id: int | None, *, final: bool) -> tuple[str, bool]:
+        """Decode visible text and detect stops before charging for a token.
+
+        Args:
+            token_id: Generated token, or None to flush without adding a token.
+            final: Whether EOS or a length limit ended generation.
+
+        Returns:
+            The safe text delta and whether a stop string matched.
+        """
+        emitted = self._emitted_chars
+        search_start = max(0, emitted - self._max_stop_len + 1)
+        text = ""
+        matched = None
+        if token_id is not None:
+            self.detokenizer.add_token(token_id)
+            text = str(self.detokenizer.text)
+            matched = _find_stop_pos(text, self.params.stop, search_start)
+
+        if final and matched is None:
+            if hasattr(self.detokenizer, "finalize"):
+                self.detokenizer.finalize()
+            text = str(self.detokenizer.text)
+            matched = _find_stop_pos(text, self.params.stop, search_start)
+
+        if matched is not None:
+            return text[emitted:matched], True
+        if final:
+            return text[emitted:], False
+
+        # Hold back incomplete UTF-8 and suffixes that could start a stop string.
+        clean_end = len(text)
+        while clean_end > emitted and text[clean_end - 1] == "\ufffd":
+            clean_end -= 1
+        holdback = _stop_holdback(text[:clean_end], self.params.stop)
+        safe_end = max(emitted, clean_end - holdback)
+        self._emitted_chars = min(safe_end, len(text))
+        return text[emitted:safe_end], False
 
     def _consume_token(self, token_id: int, *, update_offset: bool) -> GenerationChunk:
+        """Apply the same EOS, length, and usage rules in both output modes.
+
+        Args:
+            token_id: Sampled output token.
+            update_offset: Whether to advance the offset for a decode step.
+
+        Returns:
+            The confirmed token and any visible text, or a terminal control chunk.
+        """
         if update_offset:
             self.offset += 1
 
+        confirmed: int | None = token_id
         if token_id in self.eos_ids:
-            self.is_done = True
             self.finish_reason = "stop"
-            full_text = self._current_text(final=True)
-            search_start = max(0, len(self._emitted_text) - self._max_stop_len + 1)
-            matched_pos = _find_stop_pos(full_text, self.params.stop, search_start)
-            safe_text = (
-                full_text[:matched_pos] if matched_pos is not None else full_text
-            )
-            delta = (
-                safe_text[len(self._emitted_text) :]
-                if len(safe_text) >= len(self._emitted_text)
-                else ""
-            )
-            self._emitted_text = safe_text
-            return GenerationChunk(
-                request_id=self.request_id,
-                delta_text=delta,
-                token_id=None,
-                finish_reason="stop",
-                prompt_tokens=self.prompt_token_count,
-                completion_tokens=self.completion_tokens,
-            )
-
-        if self.offset >= self.max_seq_len:
-            self.is_done = True
+            confirmed = None
+        elif self.offset >= self.max_seq_len:
             self.finish_reason = "length"
-            full_text = self._current_text(final=True)
-            delta = full_text[len(self._emitted_text) :]
-            self._emitted_text = full_text
-            return GenerationChunk(
-                request_id=self.request_id,
-                delta_text=delta,
-                token_id=None,
-                finish_reason="length",
-                prompt_tokens=self.prompt_token_count,
-                completion_tokens=self.completion_tokens,
-            )
-
-        self.detokenizer.add_token(token_id)
-
-        # Check stop sequences before confirming token or charging completion usage.
-        full_text = self._current_text(final=False)
-        search_start = max(0, len(self._emitted_text) - self._max_stop_len + 1)
-        matched_stop_pos = _find_stop_pos(full_text, self.params.stop, search_start)
-
-        if matched_stop_pos is not None:
-            self.is_done = True
-            self.finish_reason = "stop"
-            safe_text = full_text[:matched_stop_pos]
-            delta = (
-                safe_text[len(self._emitted_text) :]
-                if len(safe_text) >= len(self._emitted_text)
-                else ""
-            )
-            self._emitted_text = safe_text
-            return GenerationChunk(
-                request_id=self.request_id,
-                delta_text=delta,
-                token_id=None,
-                finish_reason="stop",
-                prompt_tokens=self.prompt_token_count,
-                completion_tokens=self.completion_tokens,
-            )
-
-        self.completion_tokens += 1
-        self.next_token = token_id
-
-        reached_limit = (
-            self.completion_tokens >= self.params.max_tokens
+            confirmed = None
+        elif (
+            self.completion_tokens + 1 >= self.params.max_tokens
             or self.offset + 1 >= self.max_seq_len
-        )
-        if reached_limit:
-            self.is_done = True
-            full_text = self._current_text(final=True)
-            matched_final = _find_stop_pos(full_text, self.params.stop, search_start)
-            if matched_final is not None:
-                self.completion_tokens -= 1
-                self.finish_reason = "stop"
-                safe_text = full_text[:matched_final]
-                delta = (
-                    safe_text[len(self._emitted_text) :]
-                    if len(safe_text) >= len(self._emitted_text)
-                    else ""
-                )
-                self._emitted_text = safe_text
-                return GenerationChunk(
-                    request_id=self.request_id,
-                    delta_text=delta,
-                    token_id=None,
-                    finish_reason="stop",
-                    prompt_tokens=self.prompt_token_count,
-                    completion_tokens=self.completion_tokens,
-                )
-            self.finish_reason = "length"
-            delta = full_text[len(self._emitted_text) :]
-            self._emitted_text = full_text
-            return GenerationChunk(
-                request_id=self.request_id,
-                delta_text=delta,
-                token_id=token_id,
-                finish_reason="length",
-                prompt_tokens=self.prompt_token_count,
-                completion_tokens=self.completion_tokens,
-            )
-
-        # Hold back trailing incomplete UTF-8 replacement chars and only the
-        # suffix that can still complete a configured stop string.
-        clean_end = len(full_text)
-        while (
-            clean_end > len(self._emitted_text)
-            and full_text[clean_end - 1] == "\ufffd"
         ):
-            clean_end -= 1
-        holdback = _stop_holdback(full_text[:clean_end], self.params.stop)
-        safe_end = max(len(self._emitted_text), clean_end - holdback)
-        delta = full_text[len(self._emitted_text) : safe_end]
-        self._emitted_text = full_text[:safe_end]
+            self.finish_reason = "length"
+
+        delta = ""
+        if self.detokenizer is not None:
+            delta, matched = self._decode_delta(
+                confirmed, final=self.finish_reason is not None
+            )
+            if matched:
+                self.finish_reason = "stop"
+                confirmed = None
+
+        if confirmed is not None:
+            self.completion_tokens += 1
+            self.next_token = confirmed
+        self.is_done = self.finish_reason is not None
         return GenerationChunk(
             request_id=self.request_id,
             delta_text=delta,
-            token_id=token_id,
-            finish_reason=None,
+            token_id=confirmed,
+            finish_reason=self.finish_reason,
             prompt_tokens=self.prompt_token_count,
             completion_tokens=self.completion_tokens,
         )
@@ -591,6 +528,7 @@ class ServingEngine:
             )
         self.model = model
         self.tokenizer = tokenizer
+        self._detokenizer_template = None
         self.max_batch_size = max_batch_size
         self.max_seq_len = max_seq_len
         self.prefill_step = prefill_step
@@ -605,7 +543,7 @@ class ServingEngine:
         self._next_generation = 1
         self._next_step_id = 1
         self._last_step_id: int | None = None
-        self._queue: deque[tuple[str, list[int], SamplingParams]] = deque()
+        self._queue: deque[tuple[str, list[int], SamplingParams, int | None, bool]] = deque()
         self._pending_prefill: _ActiveRequest | None = None
         self._decode_slots: list[_ActiveRequest | None] = [None] * max_batch_size
         self._slot_versions: list[int] = [0] * max_batch_size
@@ -616,6 +554,44 @@ class ServingEngine:
         ]
         self._known_ids: set[str] = set()
         self._subscribers: dict[str, queue.Queue[GenerationChunk | None]] = {}
+
+    def _make_detokenizer(self) -> Any:
+        """Create a private stream under the scheduler lock on text admission.
+
+        Returns:
+            An independent detokenizer with fresh token, text and byte buffers.
+        """
+        tokenizer = self.tokenizer
+        # Only trust the actual mlx-lm factory property. Mocks and subclasses
+        # can pass isinstance checks while returning a shared prototype.
+        if (
+            getattr(type(tokenizer), "detokenizer", None)
+            is TokenizerWrapper.detokenizer
+        ):
+            # The wrapper property is itself a factory. Only these exact mlx-lm
+            # types reset every mutable stream field, including pending UTF-8.
+            if self._detokenizer_template is None:
+                template = tokenizer.detokenizer
+                if type(template) not in (
+                    BPEStreamingDetokenizer,
+                    SPMStreamingDetokenizer,
+                ):
+                    return template
+                template.tokenmap = tuple(template.tokenmap)
+                self._detokenizer_template = template
+            stream = copy(self._detokenizer_template)
+            stream.reset()
+            return stream
+
+        # Custom tokenizers may expose a shared prototype with arbitrary state.
+        prototype = tokenizer.detokenizer
+        inner = getattr(tokenizer, "_tokenizer", None)
+        if inner is not None:
+            return prototype.__class__(inner)
+        stream = prototype.__class__()
+        if hasattr(stream, "reset"):
+            stream.reset()
+        return stream
 
     def __enter__(self) -> ServingEngine:
         return self
@@ -629,6 +605,7 @@ class ServingEngine:
         params: SamplingParams | None = None,
         *,
         request_id: str | None = None,
+        stream_window: int | None = None,
     ) -> str:
         """
         Validates, tokenizes, and enqueues a new generation request.
@@ -637,6 +614,7 @@ class ServingEngine:
             prompt: Rendered prompt string to generate from.
             params: Optional per-request sampling parameters (defaults to greedy).
             request_id: Optional caller-supplied unique request identifier.
+            stream_window: Optional per-request backpressure window override.
 
         Returns:
             The assigned unique ``request_id``.
@@ -645,7 +623,43 @@ class ServingEngine:
             ValueError: If the prompt encodes to zero tokens, exceeds
                 ``max_seq_len``, or ``request_id`` is empty/duplicated.
         """
-        return self._enqueue(prompt, params, request_id=request_id)
+        return self._enqueue(
+            prompt, params, request_id=request_id, stream_window=stream_window
+        )
+
+    def submit_tokens(
+        self,
+        prompt_tokens: Sequence[int],
+        params: SamplingParams | None = None,
+        *,
+        request_id: str | None = None,
+        stream_window: int | None = None,
+        detokenize: bool = True,
+    ) -> str:
+        """
+        Validates and enqueues pre-tokenized prompt IDs directly.
+
+        Args:
+            prompt_tokens: Sequence of encoded prompt token IDs.
+            params: Optional per-request sampling parameters (defaults to greedy).
+            request_id: Optional caller-supplied unique request identifier.
+            stream_window: Optional per-request backpressure window override.
+            detokenize: Set to False to emit IDs with empty text deltas. Local
+                stop strings always enable text decoding and matching.
+
+        Returns:
+            The assigned unique ``request_id``.
+
+        Raises:
+            ValueError: If tokens are empty, exceed ``max_seq_len``, or ID is invalid.
+        """
+        return self._enqueue_tokens(
+            list(prompt_tokens),
+            params,
+            request_id=request_id,
+            stream_window=stream_window,
+            detokenize=detokenize,
+        )
 
     def _enqueue(
         self,
@@ -654,13 +668,57 @@ class ServingEngine:
         *,
         request_id: str | None = None,
         subscriber: queue.Queue[GenerationChunk | None] | None = None,
+        stream_window: int | None = None,
     ) -> str:
-        params = params or SamplingParams()
         prompt_tokens = self.tokenizer.encode(prompt, add_special_tokens=False)
+        return self._enqueue_tokens(
+            list(prompt_tokens),
+            params,
+            request_id=request_id,
+            subscriber=subscriber,
+            stream_window=stream_window,
+        )
+
+    def _enqueue_tokens(
+        self,
+        prompt_tokens: list[int],
+        params: SamplingParams | None = None,
+        *,
+        request_id: str | None = None,
+        subscriber: queue.Queue[GenerationChunk | None] | None = None,
+        stream_window: int | None = None,
+        detokenize: bool = True,
+    ) -> str:
+        """Validate and queue a pre-tokenized request.
+
+        Args:
+            prompt_tokens: Encoded prompt IDs.
+            params: Optional sampling and stopping parameters.
+            request_id: Optional caller-supplied unique identifier.
+            subscriber: Optional queue for a local stream consumer.
+            stream_window: Optional per-request backpressure window.
+            detokenize: Whether to emit text when no local stops are configured.
+
+        Returns:
+            The assigned request identifier.
+
+        Raises:
+            ValueError: If the prompt length, window, or identifier is invalid.
+        """
+        params = params or SamplingParams()
         if not prompt_tokens:
             raise ValueError("prompt must contain at least one token")
         if len(prompt_tokens) > self.max_seq_len:
             raise ValueError("prompt exceeds max_seq_len")
+        effective_window = (
+            self.stream_window if stream_window is None else stream_window
+        )
+        if effective_window is not None and (
+            isinstance(effective_window, bool)
+            or not isinstance(effective_window, int)
+            or effective_window <= 0
+        ):
+            raise ValueError("stream_window must be a positive integer")
 
         with self._lock:
             if request_id is None:
@@ -671,10 +729,10 @@ class ServingEngine:
                     self._next_id += 1
             elif not request_id or request_id in self._known_ids:
                 raise ValueError(f"invalid or duplicate request_id: {request_id!r}")
+            self._queue.append((request_id, list(prompt_tokens), params, effective_window, detokenize))
             self._known_ids.add(request_id)
             if subscriber is not None:
                 self._subscribers[request_id] = subscriber
-            self._queue.append((request_id, list(prompt_tokens), params))
             self._state_cond.notify_all()
             return request_id
 
@@ -732,7 +790,7 @@ class ServingEngine:
         """
         with self._lock:
             cancelled = False
-            for idx, (queued_id, _, _) in enumerate(self._queue):
+            for idx, (queued_id, *_) in enumerate(self._queue):
                 if queued_id == request_id:
                     del self._queue[idx]
                     cancelled = True
@@ -1028,7 +1086,9 @@ class ServingEngine:
 
             # 1. Admit the next queued request if no prefill is currently in flight.
             if self._pending_prefill is None and self._queue:
-                request_id, prompt_tokens, params = self._queue.popleft()
+                request_id, prompt_tokens, params, effective_window, detokenize = (
+                    self._queue.popleft()
+                )
                 gen = self._next_generation
                 self._next_generation += 1
                 self._pending_prefill = _ActiveRequest(
@@ -1036,13 +1096,18 @@ class ServingEngine:
                     prompt_tokens=prompt_tokens,
                     model=self.model,
                     tokenizer=self.tokenizer,
+                    detokenizer=(
+                        self._make_detokenizer()
+                        if detokenize or params.stop
+                        else None
+                    ),
                     params=params,
                     max_seq_len=self.max_seq_len,
                     prefill_step=self.prefill_step,
                     prefix_cache=self.prefix_cache,
                     grouped_sampling=self.grouped_sampling,
                     generation=gen,
-                    stream_window=self.stream_window,
+                    stream_window=effective_window,
                 )
 
             # 2. Advance chunked prefill by one chunk and move completed prefills into a decode slot.
@@ -1310,6 +1375,7 @@ class ServingEngine:
         """
         with self._lock:
             self._queue.clear()
+            self._detokenizer_template = None
             if self._pending_prefill is not None:
                 self._pending_prefill.cancelled = True
                 self._pending_prefill.terminated = True
