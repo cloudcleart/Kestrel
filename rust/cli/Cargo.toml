@@ -5,17 +5,26 @@ edition.workspace = true
 license.workspace = true
 
 [[bin]]
+name = "kestrel-agent"
+path = "agent.rs"
+required-features = ["agent"]
+
+[[bin]]
 name = "kestrel-gateway"
 path = "serve.rs"
 required-features = ["serve"]
 
 [features]
-default = ["serve"]
+default = ["agent", "serve"]
+agent = ["dep:kestrel-agent", "dep:serde_json"]
 serve = ["dep:kestrel-gateway", "dep:axum", "dep:libc", "dep:tracing", "dep:tracing-subscriber"]
 
 [dependencies]
 clap.workspace = true
 tokio.workspace = true
+
+kestrel-agent = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
 
 kestrel-gateway = { workspace = true, optional = true }
 axum = { workspace = true, optional = true }
