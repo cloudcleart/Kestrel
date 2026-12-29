@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from collections import deque
 from collections.abc import Callable, Iterator, Sequence
 from copy import copy
 from dataclasses import dataclass
@@ -16,11 +15,13 @@ from mlx_lm.tokenizer_utils import (
     SPMStreamingDetokenizer,
     TokenizerWrapper,
 )
+
 from ..runtime.paged_kv_cache import TinyKvPagedPool
 from ..runtime.paged_step import PageCoordinator, uses_unified_pages
 from ..runtime.prefix_cache import PrefixCache
 from ..runtime.sampler import greedy, make_sampler
 from .batch_kv_cache import BatchingKvCache
+from .scheduler import DecodeRow, make_scheduler
 
 
 @dataclass(frozen=True)
@@ -74,7 +75,7 @@ class GenerationChunk:
 
     Attributes:
         request_id: Unique identifier of the request producing this chunk.
-        delta_text: Newly emitted UTF-8 text segment since the previous chunk.
+        delta_text: Newly emitted text, or an empty string in token-only mode.
         token_id: Most recently generated token ID, or None on terminal control chunks.
         finish_reason: ``"stop"``, ``"length"``, ``"cancelled"``, or None if active.
         prompt_tokens: Number of prompt tokens encoded for the request.
@@ -138,9 +139,7 @@ def _stop_holdback(text: str, stops: tuple[str, ...]) -> int:
     return holdback
 
 
-def _find_stop_pos(
-    text: str, stops: tuple[str, ...], start: int = 0
-) -> int | None:
+def _find_stop_pos(text: str, stops: tuple[str, ...], start: int = 0) -> int | None:
     """Return the earliest match index among stop strings starting at ``start``."""
     matched: int | None = None
     for seq in stops:
@@ -239,6 +238,17 @@ def _sample_next_tokens(
     return _unpack_sampled_ids(ids, samplers, active, all_greedy)
 
 
+@dataclass(frozen=True)
+class _QueuedRequest:
+    """Prompt and request-specific options awaiting scheduler admission."""
+
+    request_id: str
+    prompt_tokens: list[int]
+    params: SamplingParams
+    stream_window: int | None
+    detokenize: bool
+
+
 @dataclass
 class _InFlightRow:
     """Versioned slot binding recorded when an async decode step is submitted."""
@@ -280,12 +290,26 @@ class _ActiveRequest:
         detokenizer: Any | None,
         params: SamplingParams,
         max_seq_len: int,
-        prefill_step: int,
         prefix_cache: PrefixCache | None = None,
         grouped_sampling: bool = False,
         generation: int = 0,
         stream_window: int | None = None,
     ):
+        """Initialize the sampling, text output, and KV state for one request.
+
+        Args:
+            request_id: Unique engine request identifier.
+            prompt_tokens: Encoded prompt IDs.
+            model: Model that owns the KV pools.
+            tokenizer: Source of EOS IDs.
+            detokenizer: Private text stream or None for token-only generation.
+            params: Sampling and stopping parameters.
+            max_seq_len: Maximum combined prompt and generation length.
+            prefix_cache: Optional shared prompt cache.
+            grouped_sampling: Whether to sample active rows together.
+            generation: Request generation used to reject stale results.
+            stream_window: Maximum unacknowledged and reserved tokens.
+        """
         self.request_id = request_id
         self.generation = generation
         self.stream_window = stream_window
@@ -293,7 +317,6 @@ class _ActiveRequest:
         self.prompt_token_count = len(prompt_tokens)
         self.params = params
         self.max_seq_len = max_seq_len
-        self.prefill_step = prefill_step
         self.grouped_sampling = grouped_sampling
         self.eos_ids = _eos_token_ids(tokenizer)
         self.sampler = make_sampler(
@@ -324,20 +347,18 @@ class _ActiveRequest:
         self._emitted_chars = 0
         self._max_stop_len = max((len(s) for s in params.stop), default=0)
 
-    def can_reserve(self) -> bool:
-        """Return whether this request can schedule another decode step."""
-        if self.is_done or self.cancelled or self.terminated:
-            return False
-        if self.offset + 1 >= self.max_seq_len:
-            return False
-        if self.completion_tokens + self.reserved_steps >= self.params.max_tokens:
-            return False
-        if (
-            self.stream_window is not None
-            and self.unacked_tokens + self.reserved_steps >= self.stream_window
-        ):
-            return False
-        return True
+    def decode_row(self) -> DecodeRow:
+        """Snapshot the committed state and outstanding credits for scheduling."""
+        return DecodeRow(
+            self.offset,
+            self.next_token or 0,
+            self.completion_tokens,
+            self.params.max_tokens,
+            self.reserved_steps,
+            self.unacked_tokens,
+            self.stream_window,
+            self.is_done or self.cancelled or self.terminated,
+        )
 
     def _decode_delta(self, token_id: int | None, *, final: bool) -> tuple[str, bool]:
         """Decode visible text and detect stops before charging for a token.
@@ -426,10 +447,17 @@ class _ActiveRequest:
             completion_tokens=self.completion_tokens,
         )
 
-    def prefill_chunk(self, model: Any) -> GenerationChunk | None:
-        """Processes one chunk of prompt tokens; emits a chunk on the final chunk."""
+    def prefill_chunk(self, model: Any, end: int) -> GenerationChunk | None:
+        """Execute the planned slice and commit its offset after materialization.
+
+        Args:
+            model: Model running the prefill forward pass.
+            end: Exclusive end of the planned prompt slice.
+
+        Returns:
+            The first generated chunk only when the prompt is fully cached.
+        """
         start = self.offset
-        end = min(start + self.prefill_step, self.prompt_token_count)
         tokens = self.prompt_tokens[None, start:end]
         sampled = _sample_next_tokens(
             model,
@@ -478,6 +506,7 @@ class ServingEngine:
         model_name: str = "tiny-llm",
         prefix_cache_pages: int = 0,
         page_backend: str = "python",
+        scheduler_backend: str = "python",
         grouped_sampling: bool = False,
         prefetch: bool = False,
         stream_window: int | None = None,
@@ -495,6 +524,9 @@ class ServingEngine:
             grouped_sampling: Evaluate active sampling rows in one device read.
             prefix_cache_pages: Maximum indexed prompt pages. The pool may grow
                 on demand to this budget plus one tail per slot. Zero disables reuse.
+            page_backend: Use "python" by default or "rust" with unified
+                pages. Rust instances share weights and own fresh KV pools.
+            scheduler_backend: Batch and prefill planner, "python" or "rust".
             prefetch: Allow one asynchronously submitted lookahead decode step.
             stream_window: Maximum unacknowledged tokens plus reserved decode
                 steps per request (``None`` disables backpressure pausing).
@@ -502,7 +534,8 @@ class ServingEngine:
 
         Raises:
             ValueError: If ``max_batch_size``, ``max_seq_len``, ``prefill_step``,
-                or ``stream_window`` are invalid.
+                ``page_backend``, ``scheduler_backend`` or ``stream_window`` are invalid.
+            ImportError: If the selected Rust backend is unavailable.
         """
         if max_batch_size <= 0 or max_seq_len <= 0 or prefill_step <= 0:
             raise ValueError(
@@ -514,6 +547,10 @@ class ServingEngine:
             or stream_window <= 0
         ):
             raise ValueError("stream_window must be a positive integer")
+        self.scheduler_backend = scheduler_backend
+        self._scheduler = make_scheduler(
+            scheduler_backend, max_seq_len, prefill_step, max_batch_size
+        )
         if page_backend not in ("python", "rust"):
             raise ValueError("page_backend must be 'python' or 'rust'")
         if page_backend == "rust" and not uses_unified_pages(model):
@@ -521,6 +558,8 @@ class ServingEngine:
         if uses_unified_pages(model) and (
             page_backend == "rust" or model.page_coordinator.backend != page_backend
         ):
+            # Both cache creation and forward dispatch through the model.
+            # Preserve the caller's pools and share only the model weights.
             model = copy(model)
             model.page_pools = [
                 TinyKvPagedPool(pool.page_size, max_pages=pool.max_pages)
@@ -562,7 +601,6 @@ class ServingEngine:
         self._next_generation = 1
         self._next_step_id = 1
         self._last_step_id: int | None = None
-        self._queue: deque[tuple[str, list[int], SamplingParams, int | None, bool]] = deque()
         self._pending_prefill: _ActiveRequest | None = None
         self._decode_slots: list[_ActiveRequest | None] = [None] * max_batch_size
         self._slot_versions: list[int] = [0] * max_batch_size
@@ -748,7 +786,16 @@ class ServingEngine:
                     self._next_id += 1
             elif not request_id or request_id in self._known_ids:
                 raise ValueError(f"invalid or duplicate request_id: {request_id!r}")
-            self._queue.append((request_id, list(prompt_tokens), params, effective_window, detokenize))
+            self._scheduler.enqueue(
+                request_id,
+                _QueuedRequest(
+                    request_id,
+                    list(prompt_tokens),
+                    params,
+                    effective_window,
+                    detokenize,
+                ),
+            )
             self._known_ids.add(request_id)
             if subscriber is not None:
                 self._subscribers[request_id] = subscriber
@@ -764,7 +811,7 @@ class ServingEngine:
                 else None
             )
             return {
-                "queued": len(self._queue),
+                "queued": len(self._scheduler),
                 "prefilling": int(self._pending_prefill is not None),
                 "decoding": sum(req is not None for req in self._decode_slots),
                 "page_stats": page_stats,
@@ -790,9 +837,10 @@ class ServingEngine:
                 )
                 self._state_cond.notify_all()
                 return
-            for req in self._decode_slots:
+            for slot, req in enumerate(self._decode_slots):
                 if req is not None and req.request_id == request_id:
                     req.unacked_tokens = max(0, req.unacked_tokens - count)
+                    self._scheduler.ack_slot(slot, count)
                     self._state_cond.notify_all()
                     return
 
@@ -823,12 +871,7 @@ class ServingEngine:
             True if the request was found and cancelled, False otherwise.
         """
         with self._lock:
-            cancelled = False
-            for idx, (queued_id, *_) in enumerate(self._queue):
-                if queued_id == request_id:
-                    del self._queue[idx]
-                    cancelled = True
-                    break
+            cancelled = self._scheduler.cancel(request_id)
 
             if (
                 not cancelled
@@ -850,6 +893,7 @@ class ServingEngine:
                         req.terminated = True
                         req.finish_reason = "cancelled"
                         self._decode_slots[slot] = None
+                        self._scheduler.release_slot(slot)
                         self._slot_versions[slot] += 1
                         in_flight = self._invalidate_in_flight_request(req)
                         if (
@@ -885,7 +929,7 @@ class ServingEngine:
         """
         with self._lock:
             return (
-                bool(self._queue)
+                bool(self._scheduler)
                 or self._pending_prefill is not None
                 or self._in_flight_decode is not None
                 or any(req is not None for req in self._decode_slots)
@@ -894,16 +938,18 @@ class ServingEngine:
     def _has_runnable_work_locked(self) -> bool:
         if self._in_flight_decode is not None:
             return True
-        if self._pending_prefill is None and self._queue:
+        if self._pending_prefill is None and self._scheduler:
             return True
         if self._pending_prefill is not None:
             if not self._pending_prefill.is_prefill_done:
                 return True
             if self._pending_prefill.is_done or None in self._decode_slots:
                 return True
-        return any(
-            req is not None and req.can_reserve() for req in self._decode_slots
-        )
+        return self._scheduler.has_runnable_decode()
+
+    def _plan_decode_locked(self) -> tuple[list[int], list[int], list[int]]:
+        """Plan directly from scheduler-owned slot state without per-step marshaling."""
+        return self._scheduler.plan_decode_slots()
 
     def has_runnable_work(self) -> bool:
         """Returns True if at least one request can make forward progress right now."""
@@ -935,16 +981,35 @@ class ServingEngine:
             req.release()
             self._known_ids.discard(req.request_id)
             self._pending_prefill = None
-        elif None in self._decode_slots:
-            slot = self._decode_slots.index(None)
-            for layer_cache, req_cache in zip(self._kv_caches, req.kv_cache):
-                layer_cache.add_request(req_cache, slot)
+        else:
+            slot = self._scheduler.admit_slot(
+                req.offset,
+                req.next_token or 0,
+                req.completion_tokens,
+                req.params.max_tokens,
+                req.reserved_steps,
+                req.unacked_tokens,
+                req.stream_window,
+                req.is_done or req.cancelled or req.terminated,
+            )
+            if slot is None:
+                return
+            try:
+                for layer_cache, req_cache in zip(self._kv_caches, req.kv_cache):
+                    layer_cache.add_request(req_cache, slot)
+            except BaseException:
+                self._scheduler.release_slot(slot)
+                raise
             self._decode_slots[slot] = req
             self._slot_versions[slot] += 1
             self._pending_prefill = None
 
     def _submit_decode_locked(
-        self, runnable: list[tuple[int, _ActiveRequest]]
+        self,
+        runnable: list[tuple[int, _ActiveRequest]],
+        next_tokens: list[int],
+        offsets: list[int],
+        samplers: list[Callable | None],
     ) -> _InFlightDecode:
         """Submit one asynchronous lookahead decode step for runnable slots."""
         step_id = self._next_step_id
@@ -962,20 +1027,6 @@ class ServingEngine:
                 slot_version=self._slot_versions[slot],
             )
             for slot, req in runnable
-        ]
-        next_tokens = [
-            0
-            if slot not in runnable_slots or req is None or req.next_token is None
-            else req.next_token
-            for slot, req in enumerate(self._decode_slots)
-        ]
-        offsets = [
-            0 if slot not in runnable_slots or req is None else req.offset
-            for slot, req in enumerate(self._decode_slots)
-        ]
-        samplers = [
-            None if slot not in runnable_slots or req is None else req.sampler
-            for slot, req in enumerate(self._decode_slots)
         ]
         unified = uses_unified_pages(self.model)
         all_active_runnable = all(
@@ -1005,9 +1056,7 @@ class ServingEngine:
                 draw,
             )
         else:
-            logits = self.model(
-                token_batch, offsets, masked_caches, logits_to_keep=1
-            )
+            logits = self.model(token_batch, offsets, masked_caches, logits_to_keep=1)
             if self.grouped_sampling:
                 ids = draw(logits)
                 mx.async_eval(ids)
@@ -1016,9 +1065,12 @@ class ServingEngine:
                 logprobs = last - mx.logsumexp(last, axis=-1, keepdims=True)
                 mx.async_eval(logprobs)
 
-        for _, req in runnable:
+        reserved_slots = []
+        for slot, req in runnable:
             req.reserved_steps += 1
             req.computed_decode_steps += 1
+            reserved_slots.append(slot)
+        self._scheduler.reserve_slots(reserved_slots)
 
         return _InFlightDecode(
             step_id=step_id,
@@ -1081,8 +1133,16 @@ class ServingEngine:
                     for i, fn in inflight.active:
                         sampled_ids[i] = int(fn(inflight.logprobs[i]).item())
         finally:
+            unreserve = []
             for row in inflight.rows:
                 row.request.reserved_steps = max(0, row.request.reserved_steps - 1)
+                if (
+                    self._decode_slots[row.slot] is row.request
+                    and self._slot_versions[row.slot] == row.slot_version
+                ):
+                    unreserve.append(row.slot)
+            if unreserve:
+                self._scheduler.unreserve_slots(unreserve)
             if inflight.masked_caches is not self._kv_caches:
                 for layer_cache, view in zip(self._kv_caches, inflight.masked_caches):
                     if view.HD is not None:
@@ -1103,10 +1163,20 @@ class ServingEngine:
                 for layer_cache in self._kv_caches:
                     layer_cache.remove_request(row.slot)
                 self._decode_slots[row.slot] = None
+                self._scheduler.release_slot(row.slot)
                 self._slot_versions[row.slot] += 1
                 self._known_ids.discard(req.request_id)
-            elif req.stream_window is not None:
-                req.unacked_tokens += 1
+            else:
+                if req.stream_window is not None:
+                    req.unacked_tokens += 1
+                self._scheduler.update_slot(
+                    row.slot,
+                    req.offset,
+                    req.next_token or 0,
+                    req.completion_tokens,
+                    req.unacked_tokens,
+                    False,
+                )
         return emitted
 
     def step(self) -> list[GenerationChunk]:
@@ -1129,36 +1199,34 @@ class ServingEngine:
                 self._promote_pending_prefill_locked()
 
             # 1. Admit the next queued request if no prefill is currently in flight.
-            if self._pending_prefill is None and self._queue:
-                request_id, prompt_tokens, params, effective_window, detokenize = (
-                    self._queue.popleft()
-                )
+            queued = self._scheduler.admit(self._pending_prefill is not None)
+            if queued is not None:
                 gen = self._next_generation
                 self._next_generation += 1
                 self._pending_prefill = _ActiveRequest(
-                    request_id=request_id,
-                    prompt_tokens=prompt_tokens,
+                    request_id=queued.request_id,
+                    prompt_tokens=queued.prompt_tokens,
                     model=self.model,
                     tokenizer=self.tokenizer,
-                    detokenizer=(
-                        self._make_detokenizer()
-                        if detokenize or params.stop
-                        else None
-                    ),
-                    params=params,
+                    params=queued.params,
                     max_seq_len=self.max_seq_len,
-                    prefill_step=self.prefill_step,
                     prefix_cache=self.prefix_cache,
                     grouped_sampling=self.grouped_sampling,
                     generation=gen,
-                    stream_window=effective_window,
+                    stream_window=queued.stream_window,
+                    detokenizer=(
+                        self._make_detokenizer()
+                        if queued.detokenize or queued.params.stop
+                        else None
+                    ),
                 )
 
             # 2. Advance chunked prefill by one chunk and move completed prefills into a decode slot.
             if self._pending_prefill is not None:
                 req = self._pending_prefill
                 if not req.is_prefill_done:
-                    chunk = req.prefill_chunk(self.model)
+                    end = self._scheduler.chunk_end(req.offset, req.prompt_token_count)
+                    chunk = req.prefill_chunk(self.model, end)
                     if chunk is not None:
                         emitted.append(chunk)
                         if not req.is_done and req.stream_window is not None:
@@ -1171,38 +1239,22 @@ class ServingEngine:
                 self._promote_pending_prefill_locked()
 
             # 4. Run or submit one batched decode step across all runnable decode slots.
-            runnable = [
-                (slot, req)
-                for slot, req in enumerate(self._decode_slots)
-                if req is not None and req.can_reserve()
-            ]
-            if runnable:
+            slots, next_tokens, offsets = self._plan_decode_locked()
+            if slots:
+                runnable = [(slot, self._decode_slots[slot]) for slot in slots]
+                samplers = [None] * self.max_batch_size
+                for slot, req in runnable:
+                    samplers[slot] = req.sampler
                 if self.prefetch:
-                    self._in_flight_decode = self._submit_decode_locked(runnable)
+                    self._in_flight_decode = self._submit_decode_locked(
+                        runnable, next_tokens, offsets, samplers
+                    )
                 else:
-                    runnable_slots = {slot for slot, _ in runnable}
+                    runnable_slots = set(slots)
                     all_active_runnable = all(
                         req is None or slot in runnable_slots
                         for slot, req in enumerate(self._decode_slots)
                     )
-                    next_tokens = [
-                        0
-                        if slot not in runnable_slots
-                        or req is None
-                        or req.next_token is None
-                        else req.next_token
-                        for slot, req in enumerate(self._decode_slots)
-                    ]
-                    offsets = [
-                        0 if slot not in runnable_slots or req is None else req.offset
-                        for slot, req in enumerate(self._decode_slots)
-                    ]
-                    samplers = [
-                        None
-                        if slot not in runnable_slots or req is None
-                        else req.sampler
-                        for slot, req in enumerate(self._decode_slots)
-                    ]
                     kv_target = (
                         self._kv_caches
                         if all_active_runnable
@@ -1232,10 +1284,20 @@ class ServingEngine:
                             for layer_cache in self._kv_caches:
                                 layer_cache.remove_request(slot)
                             self._decode_slots[slot] = None
+                            self._scheduler.release_slot(slot)
                             self._slot_versions[slot] += 1
                             self._known_ids.discard(req.request_id)
-                        elif req.stream_window is not None:
-                            req.unacked_tokens += 1
+                        else:
+                            if req.stream_window is not None:
+                                req.unacked_tokens += 1
+                            self._scheduler.update_slot(
+                                slot,
+                                req.offset,
+                                req.next_token or 0,
+                                req.completion_tokens,
+                                req.unacked_tokens,
+                                False,
+                            )
                     self._promote_pending_prefill_locked()
 
             for chunk in emitted:
@@ -1300,7 +1362,10 @@ class ServingEngine:
                         self.step()
                     elif self.has_pending_work():
                         with self._lock:
-                            if sub_queue.empty() and not self._has_runnable_work_locked():
+                            if (
+                                sub_queue.empty()
+                                and not self._has_runnable_work_locked()
+                            ):
                                 self._state_cond.wait(timeout=0.01)
                     elif sub_queue.empty():
                         # A peer thread holding _lock always enqueues chunks before
@@ -1418,7 +1483,8 @@ class ServingEngine:
         Cancels queued and active requests, drains GPU work, and frees all KV caches.
         """
         with self._lock:
-            self._queue.clear()
+            self._scheduler.clear()
+            self._scheduler.clear_slots()
             self._detokenizer_template = None
             if self._pending_prefill is not None:
                 self._pending_prefill.cancelled = True

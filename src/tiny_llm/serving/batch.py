@@ -8,6 +8,7 @@ from mlx_lm.tokenizer_utils import TokenizerWrapper
 
 from ..runtime.paged_step import uses_unified_pages
 from .batch_kv_cache import BatchingKvCache
+from .scheduler import make_scheduler
 
 
 def _step(model: Any, y: mx.array, offsets: list[int], kv_cache: list[Any]) -> mx.array:
@@ -52,6 +53,8 @@ class Request:
         prefill_max_step: int = 128,
         prompt_idx: int = 0,
         max_seq_len: int = 512,
+        *,
+        scheduler=None,
     ):
         if prefill_max_step <= 0:
             raise ValueError("prefill_max_step must be positive")
@@ -67,6 +70,11 @@ class Request:
         self.detokenizer = tokenizer.detokenizer.__class__(tokenizer._tokenizer)
         self.prefill_tokens = mx.array(tokens, dtype=mx.int32)
         self.prefill_max_step = prefill_max_step
+        self._scheduler = (
+            make_scheduler("python", max_seq_len, prefill_max_step)
+            if scheduler is None
+            else scheduler
+        )
         self.is_done = False
         self.is_prefill_done = False
         self.eos_token_id = tokenizer.eos_token_id
@@ -79,7 +87,7 @@ class Request:
         if self.is_prefill_done:
             raise ValueError("prefill called after done")
         start = self.offset
-        end = min(start + self.prefill_max_step, self.prefill_tokens.size)
+        end = self._scheduler.chunk_end(start, self.prefill_tokens.size)
         token = _step(
             self.model, self.prefill_tokens[None, start:end], [start], self.kv_cache
         )
@@ -158,6 +166,8 @@ def batch_generate(
     max_seq_len: int = 512,
     batch_size: int = 5,
     prefill_step: int = 128,
+    *,
+    scheduler_backend: str = "python",
 ) -> list[tuple[int, str]]:
     """
     Generates completions for multiple prompts using continuous batching and chunked prefill.
@@ -169,16 +179,20 @@ def batch_generate(
         max_seq_len: Maximum total sequence length (prompt + generated tokens) per request.
         batch_size: Maximum number of concurrently active decode slots.
         prefill_step: Maximum prompt tokens processed per prefill chunk.
+        scheduler_backend: Batch and prefill planner, "python" or "rust".
 
     Returns:
         List of (prompt_index, generated_text) pairs in completion order.
 
     Raises:
-        ValueError: If batch_size or max_seq_len is not positive.
+        ValueError: If the backend or generation limits are invalid.
+        ImportError: If the requested Rust extension is unavailable.
     """
     if batch_size <= 0 or max_seq_len <= 0:
         raise ValueError("batch_size and max_seq_len must be positive")
-    prompts = list(prompts)
+    scheduler = make_scheduler(scheduler_backend, max_seq_len, prefill_step, batch_size)
+    for idx, prompt in enumerate(prompts):
+        scheduler.enqueue(str(idx), (idx, prompt))
     decode_requests: list[Request | None] = [None] * batch_size
     kv_cache = [
         BatchingKvCache(max_active_requests=batch_size, max_seq_len=max_seq_len)
@@ -186,21 +200,20 @@ def batch_generate(
     ]
     result = []
     pending_prefill_request = None
-    next_request_idx = 0
     progress_cnt = 0
     start_time = datetime.now()
 
     try:
         while True:
             if (
-                not prompts
+                not scheduler
                 and pending_prefill_request is None
                 and not any(decode_requests)
             ):
                 break
-            # prefill until no idle slots
-            if len(prompts) > 0 and pending_prefill_request is None:
-                prompt = prompts.pop(0)
+            queued = scheduler.admit(pending_prefill_request is not None)
+            if queued is not None:
+                next_request_idx, prompt = queued
                 pending_prefill_request = Request(
                     model,
                     tokenizer,
@@ -208,8 +221,8 @@ def batch_generate(
                     prefill_step,
                     next_request_idx,
                     max_seq_len,
+                    scheduler=scheduler,
                 )
-                next_request_idx += 1
 
             # In every iteration, we do a prefill first
             if pending_prefill_request is not None:
@@ -224,47 +237,55 @@ def batch_generate(
                         for cache in request.kv_cache:
                             cache.release()
                         pending_prefill_request = None
-                    elif None in decode_requests:
-                        slot = decode_requests.index(None)
-                        for cache, request_cache in zip(kv_cache, request.kv_cache):
-                            cache.add_request(request_cache, slot)
+                    elif (
+                        slot := scheduler.admit_slot(
+                            request.offset, request.next_token or 0
+                        )
+                    ) is not None:
+                        try:
+                            for cache, request_cache in zip(
+                                kv_cache, request.kv_cache
+                            ):
+                                cache.add_request(request_cache, slot)
+                        except BaseException:
+                            scheduler.release_slot(slot)
+                            raise
                         decode_requests[slot] = request
                         pending_prefill_request = None
                 if made_progress:
                     _print_progress(
                         decode_requests,
                         pending_prefill_request,
-                        len(prompts),
+                        len(scheduler),
                         progress_cnt,
                         start_time,
                     )
                     progress_cnt += 1
 
             # After the prefill request moves forward one step, we do the decode
-            if any(req is not None for req in decode_requests):
-                next_tokens = []
-                offsets = []
-                for request in decode_requests:
-                    next_tokens.append(0 if request is None else request.next_token)
-                    offsets.append(0 if request is None else request.offset)
+            slots, next_tokens, offsets = scheduler.plan_decode_slots()
+            if slots:
                 next_tokens = mx.array(next_tokens, dtype=mx.int32)
                 next_tokens = _step(
                     model, next_tokens.reshape(-1, 1), offsets, kv_cache
                 )
-                for i in range(batch_size):
+                for i in slots:
                     request = decode_requests[i]
-                    if request is None:
-                        continue
                     request.decode_done(next_tokens[i].item())
                     if request.is_done:
                         result.append((request.prompt_idx, request.text()))
                         for cache in kv_cache:
                             cache.remove_request(i)
                         decode_requests[i] = None
+                        scheduler.release_slot(i)
+                    else:
+                        scheduler.update_slot(
+                            i, request.offset, request.next_token or 0, 0, 0, False
+                        )
                 _print_progress(
                     decode_requests,
                     pending_prefill_request,
-                    len(prompts),
+                    len(scheduler),
                     progress_cnt,
                     start_time,
                 )

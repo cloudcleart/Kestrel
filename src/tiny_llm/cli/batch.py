@@ -60,6 +60,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--device", type=str, default="gpu")
     parser.add_argument("--batch-size", type=int, default=5)
     parser.add_argument("--prefill-step", type=int, default=128)
+    parser.add_argument(
+        "--scheduler-backend",
+        choices=["python", "rust"],
+        default="python",
+        help="continuous batching and chunked prefill planner (rust requires kestrel_core)",
+    )
     parser.add_argument("--max-seq-len", type=int, default=512)
     parser.add_argument("--enable-thinking", action="store_true")
     parser.add_argument(
@@ -135,6 +141,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             max_seq_len=args.max_seq_len,
             batch_size=args.batch_size,
             prefill_step=args.prefill_step,
+            scheduler_backend=args.scheduler_backend,
         )
         for prompt_idx, text in result:
             print(f"--- {prompt_idx} ---")

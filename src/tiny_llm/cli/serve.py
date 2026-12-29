@@ -29,6 +29,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--max-seq-len", type=int, default=2048)
     parser.add_argument("--prefill-step", type=int, default=128)
     parser.add_argument(
+        "--scheduler-backend",
+        choices=["python", "rust"],
+        default="python",
+        help="continuous batching and chunked prefill planner (rust requires kestrel_core)",
+    )
+    parser.add_argument(
         "--unified-pages",
         action="store_true",
         help="commit paged KV updates across all Week 3 layers after device completion",
@@ -104,6 +110,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             max_batch_size=args.max_batch_size,
             max_seq_len=args.max_seq_len,
             prefill_step=args.prefill_step,
+            scheduler_backend=args.scheduler_backend,
             prefix_cache_pages=args.prefix_cache_pages,
             prefetch=args.prefetch,
             stream_window=args.stream_window,
