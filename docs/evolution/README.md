@@ -23,6 +23,7 @@
 | [06 · KV 缓存内存池](06-kv-cache-memory-pool.md) | 页表内容检查从每步 28 次降到 1 次，短输入两次对照的性能变化方向不同 | 拷贝量、峰值内存、闲置比例、逐步延迟 |
 | [07 · 多轮对话共享前缀](07-prefix-cache.md) | 按需将前缀预算与并发尾页计入容量目标后，8 会话 4 并发命中率从 48.44% 升至 93.75%（稳态 100%），吞吐从 1.892 升至 2.279 请求/秒 | 需复测不同并发度、更长会话与多轮异构输入 |
 | [08 · 批调度与流式背压](08-batch-scheduling.md) | `prefill_step=128` 较 `512` 将短请求 ITL P99 降 52.1%；`--prefetch` 再降 7.0%；`--stream-window W` 将慢客户端取消多算步数严格限在 `W - 1` | 真实 HTTP 慢网络与高并发下的最佳窗口 W 及长对话混批调优 |
+| [09 · Kestrel Rust 重构与目标架构](09-rust-gateway-and-worker.md) | Rust 网关与 Python Worker 已联通，调度和 KV 管理仍在 Python | [迁移顺序与验收](09-rust-gateway-and-worker.md#迁移顺序与验收)涵盖取消、故障恢复、Serving 拆分与 KV 管理迁移 |
 
 ## 实验与验收约定
 

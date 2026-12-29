@@ -5,7 +5,7 @@ built on MLX arrays and custom C++/Metal kernels (Python package: `tiny_llm`).
 
 > **Upstream attribution**: Forked from [skyzh/tiny-llm](https://github.com/skyzh/tiny-llm).
 > Building on the original course codebase, this fork refactors the project
-> into a strict five-layer architecture (`kernels → models → runtime → serving → harness`),
+> into five Python layers (`kernels → models → runtime → serving → harness`),
 > adds a thread-safe `ServingEngine` with an OpenAI-compatible HTTP API, wires
 > the coding-agent harness end-to-end onto the serving stack, and consolidates
 > CLI entrypoints and layered tests.
@@ -33,19 +33,30 @@ built on MLX arrays and custom C++/Metal kernels (Python package: `tiny_llm`).
 
 ## Architecture
 
+Rust packages follow the same layer boundaries under [runtime](rust/runtime),
+[serving](rust/serving) and [harness](rust/harness). Kernels and models
+keep their existing Python, MLX and C++/Metal implementations.
+The [Rust CLI](rust/cli) mirrors the Python [cli](src/tiny_llm/cli) layout
+with [agent.rs](rust/cli/agent.rs) and [serve.rs](rust/cli/serve.rs).
+See the [Rust architecture and migration guide](docs/evolution/09-rust-gateway-and-worker.md)
+for the current serving paths, target design, known limitations, benchmarks
+and setup instructions for the Rust gateway and Python worker.
+
+### Python package
+
 `src/tiny_llm` follows a strictly downward dependency graph, enforced by AST
 checks in [`tests/test_architecture_layers.py`](tests/test_architecture_layers.py):
 
-![Kestrel architecture](diagrams/architecture.svg)
+![Kestrel Python package layers](diagrams/architecture.svg)
 
 | Layer | Path | Scope |
 |---|---|---|
 | **Kernels** | `src/tiny_llm/kernels/` | Core primitives (`basics`, `attention`, `fused`, `quantize`, `paged_cache`) and the sole native extension loader (`_ext.py`). |
 | **Models** | `src/tiny_llm/models/` | Model shortcuts (`registry.py`), reusable layers (`layers/`), and Qwen3 tiers (`qwen3/{reference_model,fused_model,paged_model}`). |
 | **Runtime** | `src/tiny_llm/runtime/` | Dense/paged KV caches (`kv_cache`, `paged_kv_cache`), sampling (`sampler`), and single-request / speculative generation (`generate`). |
-| **Serving** | `src/tiny_llm/serving/` | Batched KV cache (`batch_kv_cache`), continuous batching (`batch`), `ServingEngine` (`engine`), and OpenAI-compatible HTTP API (`api`). |
+| **Serving** | `src/tiny_llm/serving/` | Batched KV cache (`batch_kv_cache`), continuous batching (`batch`), `ServingEngine` (`engine`), HTTP API (`api`) and UDS worker (`worker`). |
 | **Harness** | `src/tiny_llm/harness/` | Protocol (`protocol/`), workspace/receipts/evidence (`tools/`), loop/checkpoints/steering (`session/`), compaction (`context/`), evaluation (`eval/`), branching (`branching.py`), and serving/HTTP clients (`model_client.py`). |
-| **CLI** | `src/tiny_llm/cli/` | Command-line entrypoints (`generate`, `batch`, `serve`, `agent`). |
+| **CLI** | `src/tiny_llm/cli/` | Command-line entrypoints (`generate`, `batch`, `serve`, `worker`, `agent`). |
 
 Native C++ and Metal kernel sources reside in `src/extensions/`.
 
@@ -53,6 +64,7 @@ Native C++ and Metal kernel sources reside in `src/extensions/`.
 
 - macOS on Apple Silicon (Metal GPU required for custom-kernel tiers)
 - Python `>=3.10, <3.13` and [PDM](https://pdm-project.org/)
+- Rust and Cargo for the optional Rust gateway, agent and core tests
 
 ```bash
 pdm install -v
@@ -64,6 +76,16 @@ pdm run check-installation
 > `src/extensions/src/` change.
 
 ## Usage
+
+### Rust CLI
+
+```bash
+cargo run --bin kestrel-agent -- --help
+cargo run --bin kestrel-gateway -- --help
+```
+
+To build a single command with only its dependencies, run
+`cargo build -p kestrel-cli --no-default-features --features agent` or use `serve`.
 
 ### Single-Request & Speculative Generation
 
@@ -82,6 +104,22 @@ pdm run main-week3 --model qwen3-0.6b
 ```bash
 pdm run batch-main --model qwen3-0.6b --loader week3 --batch-size 4 --prefill-step 128
 ```
+
+`batch-main`, `serve` and `worker` default to Python scheduling. To use the
+Rust planner for continuous batching and chunked prefill on macOS, build
+the extension and select it per process.
+
+```bash
+PYO3_PYTHON="$PWD/.venv/bin/python" cargo build --locked --release -p kestrel-core --features python
+cp target/release/libkestrel_core.dylib target/release/kestrel_core.so
+pdm run batch-main --loader week3 --scheduler-backend rust
+pdm run worker --scheduler-backend rust --unified-pages --page-backend rust
+```
+
+The Python APIs `ServingEngine` and `batch_generate` accept
+`scheduler_backend="rust"` independently of KV storage. Only Rust page
+management requires unified pages. MLX forward passes, sampling and GPU
+completion stay in the Python process.
 
 ### Local OpenAI-Compatible HTTP Server
 
@@ -144,7 +182,7 @@ Tests under `tests/` are organized by architecture layer (`kernels`, `models`,
 `test_architecture_layers.py`, `test_cli.py`, and `test_dev_tools.py`.
 
 ```bash
-# Full test suite
+# Python test suite
 pdm run test
 
 # Run tests for a single layer
@@ -186,8 +224,8 @@ pdm run benchmark --category kernel --model qwen3-0.6b
 pdm run benchmark --category kv-cache --model qwen3-0.6b
 pdm run benchmark --category correctness --model qwen3-0.6b
 
-# Cross-commit performance regression check
-pdm run benchmark --compare <baseline/summary.json> <current/summary.json>
+# Cross-commit performance regression check (replace both example paths)
+pdm run benchmark --compare baseline/summary.json current/summary.json
 ```
 
 Legacy course progression benchmark scripts remain available in `pyproject.toml`:
