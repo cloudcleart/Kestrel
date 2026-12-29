@@ -40,8 +40,17 @@ jobs:
           pdm run build-ext
           pdm run build-ext-test
 
-      - run: cargo install mdbook-toc
-      - run: cargo install mdbook-katex --version 0.10.0-alpha
-      - uses: taiki-e/install-action@mdbook
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Check and test Rust workspace
+        run: |
+          cargo clippy --workspace --all-targets -- -D warnings
+          cargo test --locked --workspace
+          cargo build --workspace
+          cargo build --release --workspace
+          PYO3_PYTHON=$(pdm run which python) cargo build --release -p kestrel-core --features python
+          cp target/release/libkestrel_core.dylib target/release/kestrel_core.so
 
       - run: pdm run test
