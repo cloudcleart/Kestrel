@@ -114,7 +114,7 @@ def burst(engine, requests, wave):
         rows[rid] = dict(session=session, n=n, start=start, tokens=[])
     while engine.has_pending_work():
         if engine._pending_prefill is None and engine._queue:
-            current = rows[engine._queue[0][0]]
+            current = rows[engine._queue[0].request_id]
             current["queue"] = (perf_counter_ns() - current["start"]) / 1e6
             model.processed = 0
         chunks = engine.step()
