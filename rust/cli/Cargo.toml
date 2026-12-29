@@ -1,0 +1,24 @@
+[package]
+name = "kestrel-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "kestrel-gateway"
+path = "serve.rs"
+required-features = ["serve"]
+
+[features]
+default = ["serve"]
+serve = ["dep:kestrel-gateway", "dep:axum", "dep:libc", "dep:tracing", "dep:tracing-subscriber"]
+
+[dependencies]
+clap.workspace = true
+tokio.workspace = true
+
+kestrel-gateway = { workspace = true, optional = true }
+axum = { workspace = true, optional = true }
+libc = { workspace = true, optional = true }
+tracing = { workspace = true, optional = true }
+tracing-subscriber = { workspace = true, optional = true }

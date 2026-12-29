@@ -6,6 +6,7 @@ members = [
     "rust/serving",
     "rust/serving/gateway",
     "rust/harness",
+    "rust/cli",
 ]
 
 [workspace.package]
