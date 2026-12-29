@@ -37,8 +37,14 @@ pub mod session {
     pub use r#loop::{resume_agent, run_agent, AgentEvent, AgentLimits, AgentRun};
 }
 
+pub mod context {
+    pub mod compaction;
+
+    pub use compaction::{compact_completed_interactions, CompactionResult};
+}
+
 #[doc(hidden)]
-pub use {model_client as client, tools::evidence};
+pub use {context::compaction, model_client as client, tools::evidence};
 #[doc(hidden)]
 pub mod loop_runner {
     pub use crate::protocol::{initial_messages, ToolExecutor};
