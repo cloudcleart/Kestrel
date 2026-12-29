@@ -4,6 +4,7 @@ members = [
     "rust/runtime",
     "rust/serving/protocol",
     "rust/serving",
+    "rust/serving/gateway",
 ]
 
 [workspace.package]
