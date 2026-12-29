@@ -12,6 +12,7 @@ pub mod protocol {
     };
     pub use messages::{initial_messages, ChatMessage};
 
+    // Compatibility for callers of the original flat API.
     #[doc(hidden)]
     pub use crate::session::{AgentCheckpoint, ModelCheckpoint};
     #[doc(hidden)]
@@ -29,10 +30,15 @@ pub mod tools {
 }
 
 pub mod session {
+    pub mod branching;
     pub mod checkpoint;
     pub mod r#loop;
     pub mod steering;
 
+    pub use branching::{
+        fork_workspace_dir, run_branch, select_branch, select_first_passing, BranchGenerator,
+        BranchOutcome, BranchSpec, HttpBranchGenerator, PrefixReuse, PrefixTrackingGenerator,
+    };
     pub use checkpoint::{snapshot_checkpoint, AgentCheckpoint, ModelCheckpoint};
     pub use r#loop::{resume_agent, run_agent, AgentEvent, AgentLimits, AgentRun};
 }
@@ -52,6 +58,10 @@ pub mod context {
     pub use compaction::{compact_completed_interactions, CompactionResult};
 }
 
+// Mirror Python top-level `tiny_llm.harness.branching` import path.
+pub use session::branching;
+
+// Preserve the previous import paths without duplicating implementations.
 #[doc(hidden)]
 pub use {context::compaction, model_client as client, tools::evidence};
 #[doc(hidden)]
