@@ -16,7 +16,8 @@ from mlx_lm.tokenizer_utils import (
     SPMStreamingDetokenizer,
     TokenizerWrapper,
 )
-from ..runtime.paged_step import uses_unified_pages
+from ..runtime.paged_kv_cache import TinyKvPagedPool
+from ..runtime.paged_step import PageCoordinator, uses_unified_pages
 from ..runtime.prefix_cache import PrefixCache
 from ..runtime.sampler import greedy, make_sampler
 from .batch_kv_cache import BatchingKvCache
@@ -438,8 +439,9 @@ class _ActiveRequest:
             [self.sampler],
             grouped=self.grouped_sampling,
         )[0]
-        for cache in self.kv_cache:
-            cache.materialize()
+        if not uses_unified_pages(model):
+            for cache in self.kv_cache:
+                cache.materialize()
         self.offset = end
         if end < self.prompt_token_count:
             return None
@@ -475,6 +477,7 @@ class ServingEngine:
         prefill_step: int = 128,
         model_name: str = "tiny-llm",
         prefix_cache_pages: int = 0,
+        page_backend: str = "python",
         grouped_sampling: bool = False,
         prefetch: bool = False,
         stream_window: int | None = None,
@@ -511,6 +514,22 @@ class ServingEngine:
             or stream_window <= 0
         ):
             raise ValueError("stream_window must be a positive integer")
+        if page_backend not in ("python", "rust"):
+            raise ValueError("page_backend must be 'python' or 'rust'")
+        if page_backend == "rust" and not uses_unified_pages(model):
+            raise ValueError("Rust page management requires unified pages")
+        if uses_unified_pages(model) and (
+            page_backend == "rust" or model.page_coordinator.backend != page_backend
+        ):
+            model = copy(model)
+            model.page_pools = [
+                TinyKvPagedPool(pool.page_size, max_pages=pool.max_pages)
+                for pool in model.page_pools
+            ]
+            model.page_coordinator = PageCoordinator(
+                model.page_pools, backend=page_backend
+            )
+        self.page_backend = page_backend
         self.prefix_cache = None
         if prefix_cache_pages < 0:
             raise ValueError("prefix_cache_pages must be nonnegative")
@@ -736,6 +755,21 @@ class ServingEngine:
             self._state_cond.notify_all()
             return request_id
 
+    def stats(self) -> dict[str, Any]:
+        """Return live scheduler occupancy and optional KV page pool counters."""
+        with self._lock:
+            page_stats = (
+                self.model.page_coordinator.page_stats()
+                if uses_unified_pages(self.model)
+                else None
+            )
+            return {
+                "queued": len(self._queue),
+                "prefilling": int(self._pending_prefill is not None),
+                "decoding": sum(req is not None for req in self._decode_slots),
+                "page_stats": page_stats,
+            }
+
     def ack(self, request_id: str, count: int = 1) -> None:
         """
         Acknowledges downstream delivery of ``count`` tokens for backpressure credit.
@@ -943,7 +977,16 @@ class ServingEngine:
             None if slot not in runnable_slots or req is None else req.sampler
             for slot, req in enumerate(self._decode_slots)
         ]
-        masked_caches = self._masked_kv_caches(runnable_slots)
+        unified = uses_unified_pages(self.model)
+        all_active_runnable = all(
+            req is None or slot in runnable_slots
+            for slot, req in enumerate(self._decode_slots)
+        )
+        masked_caches = (
+            self._kv_caches
+            if unified and all_active_runnable
+            else self._masked_kv_caches(runnable_slots)
+        )
         token_batch = mx.array(next_tokens, dtype=mx.int32).reshape(-1, 1)
         active, all_greedy, draw = _build_sampler_transform(
             samplers, grouped=self.grouped_sampling
@@ -952,7 +995,7 @@ class ServingEngine:
         async_handle = None
         ids = None
         logprobs = None
-        if uses_unified_pages(self.model):
+        if unified:
             async_handle = self.model.page_coordinator.submit_async(
                 self.model._forward,
                 token_batch,
@@ -1040,9 +1083,10 @@ class ServingEngine:
         finally:
             for row in inflight.rows:
                 row.request.reserved_steps = max(0, row.request.reserved_steps - 1)
-            for layer_cache, view in zip(self._kv_caches, inflight.masked_caches):
-                if view.HD is not None:
-                    layer_cache.HD = view.HD
+            if inflight.masked_caches is not self._kv_caches:
+                for layer_cache, view in zip(self._kv_caches, inflight.masked_caches):
+                    if view.HD is not None:
+                        layer_cache.HD = view.HD
             for caches in inflight.deferred_releases:
                 for cache in caches:
                     release = getattr(cache, "release", None)

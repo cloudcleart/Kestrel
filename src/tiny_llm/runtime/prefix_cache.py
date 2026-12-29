@@ -56,6 +56,20 @@ class _Pin:
             self.page = None
 
 
+@dataclass
+class _RustPin:
+    """A request's single reader reference to a native prefix node."""
+
+    cache: PrefixCache
+    node: int | None
+
+    def drop(self, owner, pool):
+        """Release the reader against the current committed allocator."""
+        if self.node is not None:
+            self.cache.pages.release_reader(owner.allocator, self.node)
+            self.node = None
+
+
 class PrefixCache:
     """Index committed prompt blocks by exact tokens and parent identity.
 
@@ -73,7 +87,11 @@ class PrefixCache:
         # One private tail per decode slot, without reserving physical IDs.
         self.pool_target = max_pages + max_batch_size
         self.size = owner.pools[0].page_size
-        self.pages = {}
+        if owner.core is not None:
+            self.pages = owner.core.PrefixTrie(self.size, max_pages)
+            owner.tries.append(self.pages)
+        else:
+            self.pages = {}
 
     def attach(self, caches, tokens: list[int]) -> int:
         """Pin the longest cached prefix, leaving one token for fresh logits."""
@@ -87,6 +105,15 @@ class PrefixCache:
             ):
                 raise ValueError("Expected a fresh request from this coordinator")
             request.prefix_pool_target = self.pool_target
+            if self.owner.core is not None:
+                for node, index in self.pages.attach_pages(
+                    self.owner.allocator, tokens
+                ):
+                    request._leases[index] = _RustPin(self, node)
+                    request.page_ids.append(index)
+                    request.page_lens.append(self.size)
+                request.offset = request.shared_len = len(request.page_ids) * self.size
+                return request.offset
             parent = None
             for start in range(0, len(tokens) - self.size, self.size):
                 block = tuple(tokens[start : start + self.size])
@@ -117,13 +144,28 @@ class PrefixCache:
             parent = None
             if request.shared_len:
                 last = request.page_ids[request.shared_len // self.size - 1]
-                parent = request._leases[last].page
-                if parent.cache is not self:
+                pin = request._leases[last]
+                parent = pin.node if self.owner.core is not None else pin.page
+                cache = pin.cache if self.owner.core is not None else parent.cache
+                if cache is not self:
                     raise ValueError("Cannot publish across prefix cache domains")
             for start in range(
                 request.shared_len, len(tokens) - self.size + 1, self.size
             ):
                 block = tuple(tokens[start : start + self.size])
+                index = request.page_ids[start // self.size]
+                if self.owner.core is not None:
+                    lease = request._leases[index]
+                    node = self.pages.publish_page(
+                        self.owner.allocator, parent, block, index, lease.generation
+                    )
+                    if node is None:
+                        break
+                    lease.live = False  # Ownership transferred to the trie.
+                    request._leases[index] = _RustPin(self, node)
+                    request.shared_len += self.size
+                    parent = node
+                    continue
                 key = (parent, block)
                 # A full final page may already exist because lookup deliberately
                 # left the last token uncached. Keep this duplicate private.
@@ -131,7 +173,6 @@ class PrefixCache:
                     break
                 if len(self.pages) >= self.max_pages and not self._evict_one():
                     break
-                index = request.page_ids[start // self.size]
                 page = _Page(self, parent, block, request._leases[index])
                 self.pages[key] = page
                 self.owner.prefix_pages.add(page)
@@ -142,6 +183,9 @@ class PrefixCache:
                 parent = page
 
     def _evict_one(self):
+        """Reclaim one idle leaf outside the device's in-flight set."""
+        if self.owner.core is not None:
+            return self.pages.evict_page(self.owner.allocator)
         for page in list(self.owner.idle_prefixes):
             if page.cache is self and not self.owner.in_flight_refs.get(
                 page.lease.page, 0

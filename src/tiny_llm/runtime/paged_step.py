@@ -8,6 +8,7 @@ import mlx.core as mx
 
 from ..kernels.attention import StepPageTable
 from ..kernels.paged_cache import paged_cache_update
+from .native import load_core
 from .paged_kv_cache import OutOfPages, PagedKvMetadata, TinyKvPagedCache
 
 
@@ -19,15 +20,40 @@ def uses_unified_pages(model):
 class PageCoordinator:
     """Serialize model writes and page returns until device completion."""
 
-    def __init__(self, pools):
+    def __init__(self, pools, *, backend="python"):
+        """Bind one allocator to a set of distinct layer tensors.
+
+        Args:
+            pools: One physical pool per transformer layer.
+            backend: Page manager implementation, either "python" or "rust".
+
+        Raises:
+            ValueError: If pools are incompatible or the backend is unknown.
+            ImportError: If the requested Rust extension is unavailable.
+        """
+        if backend not in ("python", "rust"):
+            raise ValueError("Page backend must be 'python' or 'rust'")
         if not pools or len(set(pools)) != len(pools):
             raise ValueError("Expected distinct physical storage for each layer")
         if any(pool.used_page_ids for pool in pools):
             raise ValueError("Cannot attach a coordinator to live pages")
+        self.backend = backend
+        self.core = load_core() if backend == "rust" else None
+        self.tries = []
+        if self.core is not None:
+            if not hasattr(getattr(self.core, "PageAllocator", None), "stage_append"):
+                raise ImportError(
+                    "Rebuild the kestrel_core extension for online page management"
+                )
+            if any(pool.num_pages or pool.capacity for pool in pools):
+                raise ValueError("Rust page management requires fresh pools")
+            allocator = self.core.PageAllocator(pools[0].page_size)
+            for pool in pools:
+                pool._allocator = allocator
         self.pools = pools
         self.lock = RLock()
         self.steps = count(1)
-        self.generations = {}
+        self._generations = {}
         self.active = None
         self.failed = False
         self.idle_prefixes = {}
@@ -37,13 +63,31 @@ class PageCoordinator:
         self.batch_key = None
         self.batch_table = None
 
+    @property
+    def allocator(self):
+        """Return the current allocator, including any newly published batch."""
+        return self.pools[0]._allocator
+
+    @property
+    def generations(self):
+        """Return the most recent generation for each physical page."""
+        return (
+            self.allocator.generations if self.core is not None else self._generations
+        )
+
     def _pin_pages(self, pages):
         """Increment GPU in-flight references for each physical page."""
+        if self.core is not None:
+            self.allocator.pin_in_flight(pages)
+            return
         for page in pages:
             self.in_flight_refs[page] = self.in_flight_refs.get(page, 0) + 1
 
     def _unpin_pages(self, pages):
         """Decrement GPU in-flight references and reclaim pending drops at zero."""
+        if self.core is not None:
+            self.allocator.unpin_in_flight(pages)
+            return
         for page in pages:
             remaining = self.in_flight_refs.get(page, 0) - 1
             if remaining > 0:
@@ -58,6 +102,8 @@ class PageCoordinator:
     def page_stats(self) -> dict[str, int]:
         """Return logical page accounting across active, pending, cached, and free."""
         with self.lock:
+            if self.core is not None:
+                return self.allocator.page_stats()
             primary = self.pools[0]
             total_pages = max(primary.capacity, primary.num_pages)
             used = primary.used_page_ids
@@ -164,9 +210,9 @@ class PageCoordinator:
                 if not step.tail:
                     pinned_set.update(step.leases.keys())
                 pinned = list(pinned_set)
-                self._pin_pages(pinned)
                 step.publish_storage()
                 reserved = True
+                self._pin_pages(pinned)
                 mx.async_eval(result, *buffers)
             except BaseException:
                 if step is not None:
@@ -280,14 +326,19 @@ class _View(TinyKvPagedCache):
 class _Lease:
     """One generation-checked lease per logical page."""
 
-    def __init__(self, owner, page):
+    def __init__(self, owner, page, generation):
+        """Record the generation issued by the selected allocator."""
         self.page = page
-        self.generation = owner.generations.get(page, 0) + 1
+        self.generation = generation
         self.lease_id = (owner.active, page)
         self.live = True
 
     def drop(self, owner, pool):
-        if self.live and owner.generations.get(self.page) == self.generation:
+        """Return the lease once, deferring reuse until GPU completion."""
+        if self.live and owner.core is not None:
+            self.live = False
+            owner.allocator.drop_lease(self.page, self.generation)
+        elif self.live and owner.generations.get(self.page) == self.generation:
             self.live = False
             if owner.in_flight_refs.get(self.page, 0) > 0:
                 owner.pending_drops[self.page] = (self, pool)
@@ -425,17 +476,27 @@ class _Step:
 
     def _plan_tail(self, batch):
         """Reuse the existing page IDs and only stage the next positions."""
+        pools = self.owner.pools
+        primary = pools[0]
+        tail_pages = []
         for slot, request in self.active:
-            self.writes.append(
-                (slot, request.page_ids[-1], request.offset % request.page_size)
-            )
+            page = request.page_ids[-1]
+            tail_pages.append(page)
+            self.writes.append((slot, page, request.offset % request.page_size))
+        self.shared_allocator = all(
+            pool._allocator is primary._allocator for pool in pools
+        )
+        if self.shared_allocator:
+            if not primary._allocator.all_used(tail_pages):
+                raise ValueError("Invalid tail page")
+            self.num_pages = primary.num_pages
         if self.batched:
             self.table = self._batch_table(
                 batch, [(slot, r.page_ids) for slot, r in self.active]
             )
         else:
             self.table = self.active[0][1].block_table()
-        self.layers = [_TailLayer(pool, self) for pool in self.owner.pools]
+        self.layers = [_TailLayer(pool, self) for pool in pools]
 
     def _plan_append(self, batch):
         """Stage allocations and storage growth independently of live pools."""
@@ -450,7 +511,7 @@ class _Step:
         # Keep idle history while growth fits the request's pool budget. Once
         # exhausted, reclaim leaves before extending storage for active work.
         threshold = max(primary.capacity, target)
-        if owner.idle_prefixes:
+        if owner.idle_prefixes or owner.tries:
             size = primary.page_size
             needed = 0
             for _, request in active:
@@ -458,9 +519,14 @@ class _Step:
                 if not request.offset and request.prefill_token_budget:
                     end = max(end, request.prefill_token_budget)
                 needed += (end + size - 1) // size - len(request.page_ids)
-            while (
-                owner.idle_prefixes and len(primary.used_page_ids) + needed > threshold
-            ):
+            excess = owner.allocator.used_count + needed - threshold
+            for _ in range(excess):
+                if owner.core is not None:
+                    if not any(
+                        trie.evict_page(owner.allocator) for trie in owner.tries
+                    ):
+                        break
+                    continue
                 victim = next(
                     (
                         p
@@ -472,36 +538,36 @@ class _Step:
                 if victim is None:
                     break
                 victim.evict()
-        allocator = copy(primary)
-        allocator.max_pages = limit
-        allocator.used_page_ids = primary.used_page_ids.copy()
-        allocator.free_page_ids = primary.free_page_ids.copy()
         for pool in pools:
-            if (
-                pool.page_size != primary.page_size
-                or pool.num_pages != primary.num_pages
-                or pool.free_page_ids != primary.free_page_ids
-                or pool.used_page_ids != primary.used_page_ids
+            if pool.page_size != primary.page_size or (
+                pool._allocator is not primary._allocator
+                and pool._allocator != primary._allocator
             ):
                 raise ValueError("Inconsistent layer page pools")
+        if owner.core is None:
+            staged_ids, self.capacity, leases = self._plan_python(limit, target)
+        else:
+            try:
+                staged_ids, leases = owner.allocator.stage_append(
+                    [(r.offset, r.prefill_token_budget) for _, r in active],
+                    length,
+                    target,
+                    limit,
+                )
+            except owner.core.OutOfPagesError as exc:
+                raise OutOfPages(str(exc)) from exc
+            self.capacity = staged_ids.capacity
         self.rows = []
-        self.leases = {}
-        capacity = primary.capacity
+        self.leases = {page: _Lease(owner, page, gen) for page, gen in leases}
+        new_ids = iter(self.leases)
         for slot, first in active:
             ids = first.page_ids.copy()
             start = first.offset
             end = start + length
-            if not ids:
-                capacity = max(
-                    capacity,
-                    allocator.prefill_capacity(length, first.prefill_token_budget),
-                )
             while start < end:
                 index, pos = divmod(start, primary.page_size)
                 if index == len(ids):
-                    page = allocator.allocate_page()
-                    ids.append(page)
-                    self.leases[page] = _Lease(owner, page)
+                    ids.append(next(new_ids))
                 take = min(end - start, primary.page_size - pos)
                 self.writes.append((slot, ids[index], pos, start - first.offset, take))
                 start += take
@@ -519,6 +585,37 @@ class _Step:
             )
         else:
             self.table = mx.array([self.rows[0][1]], dtype=mx.int32)
+        self.previous_span = (
+            owner.allocator.live_span if self.capacity > primary.capacity else None
+        )
+        self.layers = []
+        for pool in pools:
+            staged = copy(pool)
+            staged._allocator = staged_ids
+            self.layers.append(_Layer(staged, self))
+
+    def _plan_python(self, limit, target):
+        """Stage the baseline allocator with the same batch order as the writes."""
+        primary = self.owner.pools[0]
+        allocator = copy(primary)
+        allocator.max_pages = limit
+        allocator._allocator = primary._allocator.clone()
+        capacity = primary.capacity
+        leases = []
+        active = self.active
+        for _, request in active:
+            if not request.page_ids:
+                capacity = max(
+                    capacity,
+                    allocator.prefill_capacity(
+                        self.length, request.prefill_token_budget
+                    ),
+                )
+            end = request.offset + self.length
+            count = (end + primary.page_size - 1) // primary.page_size
+            for _ in range(len(request.page_ids), count):
+                page = allocator.allocate_page()
+                leases.append((page, self.owner.generations.get(page, 0) + 1))
         if allocator.num_pages > capacity:
             capacity = max(4, 1 << (allocator.num_pages - 1).bit_length())
         # Clamp geometric rounding (e.g. 9 -> 12 instead of 16) only when
@@ -533,16 +630,7 @@ class _Step:
             if allocator.num_pages > allocator.max_pages:
                 raise OutOfPages("Layer capacity exhausted")
             capacity = min(capacity, allocator.max_pages)
-        self.capacity = capacity
-        self.previous_ids = primary.used_page_ids
-        self.layers = []
-        for pool in pools:
-            staged = copy(pool)
-            staged.used_page_ids = allocator.used_page_ids
-            staged.free_page_ids = allocator.free_page_ids
-            staged.num_allocated_pages = allocator.num_pages
-            staged.reused_page_allocations = allocator.reused_page_allocations
-            self.layers.append(_Layer(staged, self))
+        return allocator._allocator, capacity, leases
 
     def _batch_table(self, batch, rows):
         """Reuse a padded device table while slot order and page IDs match."""
@@ -557,7 +645,7 @@ class _Step:
         return self.owner.batch_table
 
     def publish_storage(self):
-        """Publish physical storage/allocations for an async step before GPU drain."""
+        """Publish the layer tensors and their shared allocation plan together."""
         if self.batched:
             self.owner.batch_key = self.batch_key
             self.owner.batch_table = self.table
@@ -568,8 +656,9 @@ class _Step:
             for layer in self.layers:
                 layer.pool._key_pages, layer.pool._value_pages = layer.buffers()
             return
-        for page, lease in self.leases.items():
-            self.owner.generations[page] = lease.generation
+        if self.owner.core is None:
+            for page, lease in self.leases.items():
+                self.owner.generations[page] = lease.generation
         for i, layer in enumerate(self.layers):
             self.owner.pools[i]._restore_state(
                 layer.pool._snapshot_state(share_allocator=True)
@@ -613,34 +702,8 @@ class _Step:
 
     def commit(self):
         """Publish staged writes and logical positions after device completion."""
-        if self.batched:
-            self.owner.batch_key = self.batch_key
-            self.owner.batch_table = self.table
-            for cache, layer in zip(self.caches, self.layers, strict=True):
-                cache.HD = layer.hd
-                cache.last_batch_bytes = 0
-        if self.tail:
-            for layer in self.layers:
-                layer.pool._key_pages, layer.pool._value_pages = layer.buffers()
-            for _, request in self.active:
-                request.page_lens[-1] += 1
-                request.offset += 1
-            return
-        for page, lease in self.leases.items():
-            self.owner.generations[page] = lease.generation
-        for i, layer in enumerate(self.layers):
-            self.owner.pools[i]._restore_state(
-                layer.pool._snapshot_state(share_allocator=True)
-            )
-        for request, ids, lens, end in self.rows:
-            for page in ids[len(request.page_ids) :]:
-                request._leases[page] = self.leases[page]
-            request.page_ids = ids
-            request.page_lens = lens
-            request.offset = end
-            if not self.batched:
-                request._cached_block_table = self.table
-                request._cached_block_table_key = (tuple(ids), len(ids))
+        self.publish_storage()
+        self.commit_selected(set())
 
 
 class _TailLayer:
@@ -666,6 +729,7 @@ class _TailLayer:
         pool = self.pool
         self.hd = key.shape[1], key.shape[3]
         keys, values = pool._key_pages, pool._value_pages
+        check_each = not step.shared_allocator
         for slot, page, pos in step.writes:
             k, v = (
                 (key[slot : slot + 1], value[slot : slot + 1])
@@ -673,15 +737,16 @@ class _TailLayer:
                 else (key, value)
             )
             pool.validate_page_chunk(k, v)
-            if page not in pool.used_page_ids:
+            if check_each and not pool._allocator.is_used(page):
                 raise ValueError("Invalid tail page")
             keys = paged_cache_update(keys, k, page, pos)
             values = paged_cache_update(values, v, page, pos)
         self.keys, self.values = keys, values
         self.written = True
+        num_pages = step.num_pages if step.shared_allocator else pool.num_pages
         return PagedKvMetadata(
-            keys[: pool.num_pages],
-            values[: pool.num_pages],
+            keys[:num_pages],
+            values[:num_pages],
             step.table,
             step.lengths,
             pool.page_size,
@@ -715,12 +780,12 @@ class _Layer(TinyKvPagedCache):
         self.hd = key.shape[1], key.shape[3]
         self.pool.validate_page_chunk(key[:1], value[:1])
         if self.pool.capacity < step.capacity:
-            planned = self.pool.used_page_ids
-            self.pool.used_page_ids = step.previous_ids
             self.pool._ensure_page_storage(
-                key[:1], value[:1], minimum_pages=step.capacity
+                key[:1],
+                value[:1],
+                minimum_pages=step.capacity,
+                previous_span=step.previous_span,
             )
-            self.pool.used_page_ids = planned
         for slot, page, pos, start, size in step.writes:
             src = (slice(slot, slot + 1), slice(None), slice(start, start + size))
             self.pool.write_page_slice(page, pos, key[src], value[src])

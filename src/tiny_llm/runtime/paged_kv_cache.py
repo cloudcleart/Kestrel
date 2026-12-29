@@ -1,4 +1,4 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Optional
 
 import mlx.core as mx
@@ -23,6 +23,44 @@ class OutOfPages(RuntimeError):
     """The requested KV pages exceed the configured layer capacity."""
 
 
+@dataclass
+class _PageIds:
+    """Python page metadata shared by all layers of a coordinated pool."""
+
+    free_page_ids: list[int] = field(default_factory=list)
+    used_page_ids: set[int] = field(default_factory=set)
+    num_pages: int = 0
+    reused_page_allocations: int = 0
+
+    def clone(self):
+        """Copy the free list and live IDs for a private append transaction."""
+        return _PageIds(
+            self.free_page_ids.copy(),
+            self.used_page_ids.copy(),
+            self.num_pages,
+            self.reused_page_allocations,
+        )
+
+    @property
+    def used_count(self) -> int:
+        """Return the number of occupied page IDs."""
+        return len(self.used_page_ids)
+
+    @property
+    def live_span(self) -> int:
+        """Return the number of tensor slots through the last occupied page."""
+        return max(self.used_page_ids, default=-1) + 1
+
+    def is_used(self, page_id: int) -> bool:
+        """Return whether a physical page belongs to a live allocation."""
+        return page_id in self.used_page_ids
+
+    def all_used(self, page_ids) -> bool:
+        """Return whether every physical page ID belongs to a live allocation."""
+        used = self.used_page_ids
+        return all(page_id in used for page_id in page_ids)
+
+
 class TinyKvPagedPool:
     """Layer-local physical storage for paged KV.
 
@@ -40,10 +78,7 @@ class TinyKvPagedPool:
         self.page_size = page_size
         self._key_pages: mx.array | None = None
         self._value_pages: mx.array | None = None
-        self.free_page_ids: list[int] = []
-        self.used_page_ids: set[int] = set()
-        self.num_allocated_pages = 0
-        self.reused_page_allocations = 0
+        self._allocator = _PageIds()
         self.storage_growths = 0
         self.copied_pages_on_growth = 0
         self.copied_bytes_on_growth = 0
@@ -68,6 +103,26 @@ class TinyKvPagedPool:
         if self._key_pages is None:
             return 0
         return self._key_pages.shape[0]
+
+    @property
+    def used_page_ids(self) -> set[int]:
+        """Return live IDs from the selected allocator."""
+        return self._allocator.used_page_ids
+
+    @property
+    def free_page_ids(self) -> list[int]:
+        """Return reusable IDs in allocation stack order."""
+        return self._allocator.free_page_ids
+
+    @property
+    def reused_page_allocations(self) -> int:
+        """Return the count of leases issued from the free list."""
+        return self._allocator.reused_page_allocations
+
+    @property
+    def num_allocated_pages(self) -> int:
+        """Return the physical page ID high-water mark."""
+        return self._allocator.num_pages
 
     # Number of page IDs allocated so far, whether currently used or free.
     @property
@@ -123,10 +178,7 @@ class TinyKvPagedPool:
         return (
             self._key_pages,
             self._value_pages,
-            self.free_page_ids if share_allocator else list(self.free_page_ids),
-            self.used_page_ids if share_allocator else set(self.used_page_ids),
-            self.num_allocated_pages,
-            self.reused_page_allocations,
+            self._allocator if share_allocator else self._allocator.clone(),
             self.storage_growths,
             self.copied_pages_on_growth,
             self.copied_bytes_on_growth,
@@ -137,10 +189,7 @@ class TinyKvPagedPool:
         (
             self._key_pages,
             self._value_pages,
-            self.free_page_ids,
-            self.used_page_ids,
-            self.num_allocated_pages,
-            self.reused_page_allocations,
+            self._allocator,
             self.storage_growths,
             self.copied_pages_on_growth,
             self.copied_bytes_on_growth,
@@ -149,14 +198,16 @@ class TinyKvPagedPool:
     def allocate_page(self) -> int:
         # The page id is allocated from a layer-local free list. In this teaching
         # version, a layer cache owns the page until release/rewind returns it.
+        if not isinstance(self._allocator, _PageIds):
+            raise RuntimeError("Rust page allocation requires a coordinated step")
         if self.free_page_ids:
             page_id = self.free_page_ids.pop()
-            self.reused_page_allocations += 1
+            self._allocator.reused_page_allocations += 1
         else:
             if self.max_pages is not None and self.num_pages >= self.max_pages:
                 raise OutOfPages(f"KV pool is full ({self.max_pages} pages)")
             page_id = self.num_pages
-            self.num_allocated_pages += 1
+            self._allocator.num_pages += 1
         self.used_page_ids.add(page_id)
         return page_id
 
@@ -206,7 +257,12 @@ class TinyKvPagedPool:
         return required
 
     def _ensure_page_storage(
-        self, key: mx.array, value: mx.array, *, minimum_pages: int = 0
+        self,
+        key: mx.array,
+        value: mx.array,
+        *,
+        minimum_pages: int = 0,
+        previous_span: int | None = None,
     ) -> None:
         """Allocate enough backing storage for the current page count."""
         B, H, _, D = key.shape
@@ -232,14 +288,11 @@ class TinyKvPagedPool:
             (new_capacity, H, self.page_size, D), dtype=value.dtype
         )
         self.storage_growths += 1
-        if (
-            self.used_page_ids
-            and self._key_pages is not None
-            and self._value_pages is not None
-        ):
+        live = self._allocator.live_span if previous_span is None else previous_span
+        if live and self._key_pages is not None and self._value_pages is not None:
             # Keep physical IDs stable, but omit the free suffix and never copy
             # a released request when growing an idle pool.
-            old_pages = min(max(self.used_page_ids) + 1, self.capacity)
+            old_pages = min(live, self.capacity)
             self.copied_pages_on_growth += old_pages
             self.copied_bytes_on_growth += (
                 self._key_pages[:old_pages].nbytes
@@ -251,14 +304,13 @@ class TinyKvPagedPool:
         self._value_pages = new_value_pages
 
     def reset(self) -> None:
+        if not isinstance(self._allocator, _PageIds):
+            raise RuntimeError("Rebuild the coordinated Rust pools to reset them")
         if self.used_page_ids:
             raise ValueError("Cannot reset a page pool with live requests")
         self._key_pages = None
         self._value_pages = None
-        self.free_page_ids = []
-        self.used_page_ids = set()
-        self.num_allocated_pages = 0
-        self.reused_page_allocations = 0
+        self._allocator = _PageIds()
         self.storage_growths = 0
         self.copied_pages_on_growth = 0
         self.copied_bytes_on_growth = 0
@@ -277,7 +329,7 @@ class TinyKvPagedPool:
             raise ValueError("Paged K/V writes cannot exceed one physical page")
 
         # Only live page IDs may be written, and the requested slice must fit.
-        if page_id not in self.used_page_ids:
+        if not self._allocator.is_used(page_id):
             raise ValueError(f"Page {page_id} is free")
         if page_id < 0 or page_id >= self.num_pages:
             raise ValueError(f"Page {page_id} is out of range")
@@ -312,6 +364,8 @@ class TinyKvPagedPool:
         )
 
     def free_page(self, page_id: int) -> None:
+        if not isinstance(self._allocator, _PageIds):
+            raise RuntimeError("Rust page release requires a generation-checked lease")
         if page_id not in self.used_page_ids:
             raise ValueError(f"Page {page_id} is already free")
         # Keep the page id stable. The stale K/V bytes can stay in the backing
