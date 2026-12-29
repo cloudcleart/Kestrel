@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
     "rust/runtime",
+    "rust/serving/protocol",
 ]
 
 [workspace.package]
