@@ -7,7 +7,7 @@
 
 ## Objective
 
-- Run and verify tests in a way that matches the book workflow (`book/src/*.md`).
+- Run and verify tests using the project test selectors and suites.
 - Prefer `pdm` entrypoints defined in `pyproject.toml`.
 
 ## Environment Requirements
