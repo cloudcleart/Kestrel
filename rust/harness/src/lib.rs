@@ -13,6 +13,8 @@ pub mod protocol {
     pub use messages::{initial_messages, ChatMessage};
 
     #[doc(hidden)]
+    pub use crate::session::{AgentCheckpoint, ModelCheckpoint};
+    #[doc(hidden)]
     pub use crate::tools::EffectReceipt;
 }
 
@@ -26,8 +28,24 @@ pub mod tools {
     pub use workspace::{ApprovalDecision, ApprovalFn, ToolPolicy, Workspace};
 }
 
+pub mod session {
+    pub mod checkpoint;
+    pub mod r#loop;
+    pub mod steering;
+
+    pub use checkpoint::{snapshot_checkpoint, AgentCheckpoint, ModelCheckpoint};
+    pub use r#loop::{resume_agent, run_agent, AgentEvent, AgentLimits, AgentRun};
+}
+
 #[doc(hidden)]
 pub use {model_client as client, tools::evidence};
+#[doc(hidden)]
+pub mod loop_runner {
+    pub use crate::protocol::{initial_messages, ToolExecutor};
+    pub use crate::session::{
+        resume_agent, run_agent, snapshot_checkpoint, AgentEvent, AgentLimits, AgentRun,
+    };
+}
 #[doc(hidden)]
 pub mod workspace {
     pub use crate::tools::{workspace::*, ReceiptStore};
