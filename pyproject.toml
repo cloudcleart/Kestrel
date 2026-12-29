@@ -26,6 +26,7 @@ dependencies = [
 tiny-llm = "tiny_llm.cli.generate:main"
 tiny-llm-batch = "tiny_llm.cli.batch:main"
 tiny-llm-serve = "tiny_llm.cli.serve:main"
+tiny-llm-worker = "tiny_llm.cli.worker:main"
 tiny-llm-agent = "tiny_llm.cli.agent:main"
 
 [tool.pdm.scripts]
@@ -52,6 +53,7 @@ bench-long-context-attention.cmd = "python -m benches.bench_long_context_attenti
 benchmark = { cmd = "python -m benchmarks.main", env = { PYTHONPATH = "src:." } }
 batch-main = { cmd = "python -m tiny_llm.cli.batch", env = { PYTHONPATH = "src" } }
 serve = { cmd = "python -m tiny_llm.cli.serve", env = { PYTHONPATH = "src" } }
+worker = { cmd = "python -m tiny_llm.cli.worker", env = { PYTHONPATH = "src" } }
 agent = { cmd = "python -m tiny_llm.cli.agent", env = { PYTHONPATH = "src" } }
 week4-capstone = { cmd = "python week4-capstone.py", env = { PYTHONPATH = "src" } }
 test.cmd = "python scripts/dev-tools.py test"

@@ -9,6 +9,7 @@ from .engine import (
     SamplingParams,
     ServingEngine,
 )
+from .worker import ServingWorker
 
 __all__ = [
     "BatchingKvCache",
@@ -18,6 +19,7 @@ __all__ = [
     "Request",
     "SamplingParams",
     "ServingEngine",
+    "ServingWorker",
     "batch_generate",
     "create_http_server",
 ]

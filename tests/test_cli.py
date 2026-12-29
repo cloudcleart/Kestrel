@@ -8,6 +8,7 @@ from tiny_llm.cli import agent as agent_cli
 from tiny_llm.cli import batch as batch_cli
 from tiny_llm.cli import generate as generate_cli
 from tiny_llm.cli import serve as serve_cli
+from tiny_llm.cli import worker as worker_cli
 
 
 def test_generate_cli_parser_defaults_and_flags():
@@ -97,3 +98,34 @@ def test_serve_prefetch_and_stream_window_flags():
         serve_cli.main(["--stream-window", "0"])
     with pytest.raises(SystemExit):
         serve_cli.main(["--stream-window", "-2"])
+
+
+def test_worker_cli_flags():
+    parser = worker_cli.build_parser()
+    defaults = parser.parse_args([])
+    assert defaults.socket == "/tmp/kestrel-worker.sock"
+    assert defaults.unified_pages is False
+    assert defaults.prefix_cache_pages == 0
+    assert defaults.prefetch is False
+    assert defaults.stream_window is None
+    args = parser.parse_args(
+        [
+            "--socket",
+            "/tmp/custom.sock",
+            "--unified-pages",
+            "--prefix-cache-pages",
+            "8",
+            "--prefetch",
+            "--stream-window",
+            "4",
+        ]
+    )
+    assert args.socket == "/tmp/custom.sock"
+    assert args.unified_pages is True
+    assert args.prefix_cache_pages == 8
+    assert args.prefetch is True
+    assert args.stream_window == 4
+    with pytest.raises(SystemExit):
+        worker_cli.main(["--prefix-cache-pages", "8"])
+    with pytest.raises(SystemExit):
+        worker_cli.main(["--stream-window", "0"])
