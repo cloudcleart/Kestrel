@@ -1,0 +1,16 @@
+[package]
+name = "kestrel-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "kestrel_core"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+pyo3 = { workspace = true, optional = true }
+
+[features]
+default = []
+python = ["dep:pyo3"]
