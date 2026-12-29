@@ -1,9 +1,14 @@
-"""Static AST checks enforcing tiny_llm's five-layer dependency boundaries."""
+"""Check five-layer dependency boundaries in Python and the Rust workspace."""
 
 from __future__ import annotations
 
 import ast
+import json
 from pathlib import Path
+import shutil
+import subprocess
+
+import pytest
 
 PACKAGE_ROOT = Path(__file__).resolve().parents[1] / "src" / "tiny_llm"
 
@@ -210,6 +215,61 @@ def test_five_layer_top_level_imports_are_strictly_downward():
                         f"{rel}:{lineno} ({layer}) imports higher layer '{target}'"
                     )
     assert not violations, "Layer violations found:\n" + "\n".join(violations)
+
+
+@pytest.mark.skipif(
+    shutil.which("cargo") is None, reason="Rust toolchain not installed"
+)
+def test_rust_workspace_layer_dependencies():
+    """Check local Cargo dependencies without building or downloading crates."""
+    root = PACKAGE_ROOT.parents[1]
+    metadata = json.loads(
+        subprocess.check_output(
+            [
+                "cargo",
+                "metadata",
+                "--format-version=1",
+                "--no-deps",
+                "--locked",
+                "--offline",
+            ],
+            cwd=root,
+        )
+    )
+    layers = {}
+    binaries = {}
+    for package in metadata["packages"]:
+        path = Path(package["manifest_path"]).relative_to(root / "rust")
+        layer = path.parts[0]
+        assert layer in LAYER_RANK, f"Unknown Rust layer in {path}"
+        layers[package["name"]] = layer
+        for target in package["targets"]:
+            if "bin" in target["kind"]:
+                assert layer == "cli", f"Binary outside rust/cli: {target['src_path']}"
+                binaries[target["name"]] = Path(target["src_path"]).relative_to(root / "rust")
+
+    assert binaries["kestrel-agent"] == Path("cli/agent.rs")
+    assert binaries["kestrel-gateway"] == Path("cli/serve.rs")
+
+    for package in metadata["packages"]:
+        name = package["name"]
+        for dep in package["dependencies"]:
+            if dep["kind"] == "dev":
+                continue
+            if dep["name"] == "clap":
+                assert layers[name] == "cli", f"{name} depends on CLI parsing"
+            if dep["name"] not in layers:
+                continue
+            target = dep["name"]
+            assert LAYER_RANK[layers[target]] <= LAYER_RANK[layers[name]], (
+                f"{name} ({layers[name]}) depends on {target} ({layers[target]})"
+            )
+            if layers[name] == "harness" and layers[target] == "serving":
+                assert target == "kestrel-proto", (
+                    f"{name} imports server code: {target}"
+                )
+            if name == "kestrel-proto":
+                pytest.fail(f"Wire protocol depends on implementation crate {target}")
 
 
 def test_harness_internal_subpackage_layering():
