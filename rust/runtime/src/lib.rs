@@ -1,5 +1,7 @@
 //! Pure-Rust scheduling, KV page allocation and prefix caching with optional PyO3 bindings.
 
 pub mod allocator;
+pub mod prefix_trie;
 
 pub use allocator::{OutOfPages, PageAllocator, PageStats};
+pub use prefix_trie::{PrefixNode, PrefixTrie};
