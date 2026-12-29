@@ -37,6 +37,15 @@ pub mod session {
     pub use r#loop::{resume_agent, run_agent, AgentEvent, AgentLimits, AgentRun};
 }
 
+pub mod eval {
+    pub mod evaluation;
+
+    pub use evaluation::{
+        evaluate_run, normalize_relative_path, EvaluationCase, EvaluationCheck, EvaluationReport,
+        FileExpectation, ReceiptExpectation, ResultExpectation,
+    };
+}
+
 pub mod context {
     pub mod compaction;
 
